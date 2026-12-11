@@ -153,16 +153,20 @@ object Engine {
             if (first != null) { next = minOf(next, Clock.at(d, first.minuteOfDay)); break }
         }
         val sweepToday = Clock.at(today, s.settings.sweepMinute)
-        next = minOf(next, if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, s.settings.sweepMinute))
-        next = maxOf(next, now + 1_000)
+        val sweepNext = if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, s.settings.sweepMinute)
+        // Only real nags get the alarm-clock (status-bar icon); the sweep check is a plain exact alarm.
+        val nagNext = next
+        next = maxOf(minOf(next, sweepNext), now + 1_000)
 
         val op = pending(ctx, AlarmReceiver.ACTION_TICK, 1)
         val show = PendingIntent.getActivity(
             ctx, 2, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        if (canExact(am)) {
+        if (canExact(am) && nagNext <= next) {
             am.setAlarmClock(AlarmManager.AlarmClockInfo(next, show), op)
+        } else if (canExact(am)) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
         } else {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
         }

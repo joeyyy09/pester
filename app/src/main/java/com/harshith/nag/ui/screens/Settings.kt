@@ -229,12 +229,12 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
     rows += PermRow("Notifications", "Needed to show the takeover over your lock screen", Alerts.canNotify(ctx), action = { })
     rows += PermRow(
         "Exact alarms", "So nags fire on the minute, even in Doze", Engine.canExact(am),
-        action = if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)) else { _ -> },
+        action = if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)) else { _: Context -> },
     )
     rows += PermRow(
         "Full-screen alerts", "Lets the nag wake the screen like a call",
         if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true,
-        action = if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) else { _ -> },
+        action = if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) else { _: Context -> },
     )
     rows += PermRow(
         "Display over other apps", "Takes over even while you're using your phone",
