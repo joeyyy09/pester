@@ -179,6 +179,8 @@ object Store {
         put("days", JSONArray().apply { t.days.forEach { put(it) } })
         put("n", t.everyN); put("x", t.perWeek); put("min", t.minuteOfDay); put("profile", t.profile.name)
         put("start", t.startDay); put("archived", t.archived); put("created", t.createdAt)
+        if (t.monthDay != null) put("dom", t.monthDay)
+        if (t.endDay != null) put("end", t.endDay)
     }
 
     private fun encNag(n: Nag) = JSONObject().apply {
@@ -204,7 +206,9 @@ object Store {
                     startDay = t.getLong("start"),
                     archived = t.optBoolean("archived"),
                     createdAt = t.optLong("created"),
-                )
+                    monthDay = if (t.has("dom")) t.optInt("dom").coerceIn(1, 31) else null,
+                    endDay = if (t.has("end")) t.optLong("end") else null,
+                ).let { x -> if (x.endDay != null && x.endDay < x.startDay) x.copy(endDay = x.startDay) else x }
             }.getOrNull()
         }
         val extras = o.optJSONArray("extras").objects().mapNotNull {

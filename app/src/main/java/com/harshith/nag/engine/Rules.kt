@@ -74,6 +74,11 @@ object Rules {
         if (t.archived) return false
         if (t.type == TaskType.ONE_OFF) return day == t.startDay
         if (day < t.startDay) return false
+        if (t.endDay != null && day > t.endDay) return false
+        t.monthDay?.let { dom ->
+            val d = LocalDate.ofEpochDay(day)
+            return d.dayOfMonth == minOf(dom, d.lengthOfMonth())
+        }
         return when (t.repeat) {
             RepeatKind.DAILY -> true
             RepeatKind.DAYS -> Clock.dow(day) in t.days
@@ -247,8 +252,16 @@ object Rules {
         s.records.filter { (k, r) -> r.reason != null && (taskId == null || k.startsWith("$taskId|")) }
             .values.groupingBy { it.reason!! }.eachCount().toList().sortedByDescending { it.second }
 
-    fun repeatLabel(t: Task): String = when {
+    fun repeatLabel(t: Task): String {
+        val base = baseRepeatLabel(t)
+        val end = t.endDay
+        if (t.type != TaskType.HABIT || end == null) return base
+        return if (Clock.today() <= end) "$base · until ${Clock.shortDay(end)}" else "$base · ended ${Clock.shortDay(end)}"
+    }
+
+    private fun baseRepeatLabel(t: Task): String = when {
         t.type == TaskType.ONE_OFF -> "One-off · ${Clock.shortDay(t.startDay)}"
+        t.monthDay != null -> "Monthly · ${if (t.monthDay == 31) "last day" else ordinal(t.monthDay)}"
         t.repeat == RepeatKind.DAILY -> "Daily"
         t.repeat == RepeatKind.DAYS -> when {
             t.days == setOf(1, 2, 3, 4, 5) -> "Mon–Fri"
@@ -264,7 +277,13 @@ object Rules {
     fun streakUnit(t: Task, n: Int) =
         if (t.repeat == RepeatKind.X_PER_WEEK) "$n ${if (n == 1) "week" else "weeks"} in a row" else "$n in a row"
 
-    fun ordinal(n: Int) = when (n) { 1 -> "1st"; 2 -> "2nd"; 3 -> "3rd"; else -> "${n}th" }
+    fun ordinal(n: Int): String = when {
+        n % 100 in 11..13 -> "${n}th"
+        n % 10 == 1 -> "${n}st"
+        n % 10 == 2 -> "${n}nd"
+        n % 10 == 3 -> "${n}rd"
+        else -> "${n}th"
+    }
 }
 
 @Suppress("unused")

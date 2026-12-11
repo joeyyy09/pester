@@ -41,6 +41,13 @@ data class Task(
     val startDay: Long,
     val archived: Boolean = false,
     val createdAt: Long,
+    /**
+     * Day of month 1..31 for monthly habits (months without that day use their last day).
+     * Stored with [repeat] = [RepeatKind.DAYS] and empty [days], so older builds never schedule it.
+     */
+    val monthDay: Int? = null,
+    /** Last epochDay the habit is due (inclusive). HABIT only; null = no end. */
+    val endDay: Long? = null,
 )
 
 /** A one-time extra occurrence created by "Move to tomorrow" or "Later today". */
