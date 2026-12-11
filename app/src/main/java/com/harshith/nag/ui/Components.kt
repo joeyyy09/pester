@@ -1,9 +1,11 @@
 package com.harshith.nag.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +51,7 @@ fun Flame(size: Dp = 18.dp, tint: Color = C.Ember) {
     Icon(painterResource(R.drawable.ic_flame), contentDescription = null, tint = tint, modifier = Modifier.size(size))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Card(
     modifier: Modifier = Modifier,
@@ -56,14 +59,19 @@ fun Card(
     radius: Dp = 20.dp,
     padding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val click = if (onClick != null || onLongClick != null) {
+        Modifier.combinedClickable(onLongClickLabel = onLongClickLabel, onLongClick = onLongClick, onClick = onClick ?: {})
+    } else Modifier
     Column(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(radius))
             .background(color)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(click)
             .padding(padding),
         content = content,
     )
