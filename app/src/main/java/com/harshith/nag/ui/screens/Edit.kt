@@ -90,6 +90,16 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
 
     val valid = title.isNotBlank() && minute >= 0 && !(type == TaskType.HABIT && repeat == RepeatKind.DAYS && days.isEmpty())
     val inQuiet = minute >= 0 && Clock.inQuiet(minute, s.settings.quietStart, s.settings.quietEnd)
+    // Only a hint, never a block: the engine already handles a passed time. Quiet-hours note wins.
+    val passedToday = !inQuiet && minute >= 0 && startDay == today && minute <= Clock.minuteNow()
+    val oneOffPassed = passedToday && type == TaskType.ONE_OFF
+    val habitPassed = passedToday && type == TaskType.HABIT && existing == null && Rules.isScheduled(
+        Task(
+            id = "", title = "", type = type, repeat = repeat, days = days, everyN = everyN, perWeek = perWeek,
+            minuteOfDay = minute, startDay = startDay, createdAt = 0L,
+        ),
+        today,
+    )
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(
@@ -130,6 +140,20 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
                 AnimatedVisibility(inQuiet) {
                     Text(
                         "Inside quiet hours (${Clock.time(s.settings.quietStart)}–${Clock.time(s.settings.quietEnd)}) — this won't nag you. Pick another time or edit quiet hours.",
+                        style = T.small.copy(color = C.Ember),
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                AnimatedVisibility(oneOffPassed) {
+                    Text(
+                        "That time has already passed today, so it will remind you right away.",
+                        style = T.small.copy(color = C.Ember),
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                AnimatedVisibility(habitPassed) {
+                    Text(
+                        "Already passed today. The first nag is the next time it's due.",
                         style = T.small.copy(color = C.Ember),
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -237,7 +261,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
         val st = rememberTimePickerState(
             initialHour = if (minute >= 0) minute / 60 else 18,
             initialMinute = if (minute >= 0) minute % 60 else 30,
-            is24Hour = false,
+            is24Hour = android.text.format.DateFormat.is24HourFormat(ctx),
         )
         AlertDialog(
             onDismissRequest = { pickTime = false },
