@@ -21,9 +21,9 @@ enum class Profile(
     val maxTopShows: Int,
     val summary: String,
 ) {
-    GENTLE("Gentle", 1, 2, 10, listOf(15), 10, 1, "L1 → L2, then quiet · snooze 15"),
-    STANDARD("Standard", 1, 4, 10, listOf(15, 10, 5), 5, 3, "Every 10 min · snooze 15 → 10 → 5 · final call ×3"),
-    RELENTLESS("Relentless", 2, 4, 5, listOf(10, 5), 5, Int.MAX_VALUE, "Starts at L2 · every 5 min until answered");
+    GENTLE("Gentle", 1, 2, 10, listOf(15), 10, 1, "Two reminders 10 min apart, then it lets go · snooze 15 min"),
+    STANDARD("Standard", 1, 4, 10, listOf(15, 10, 5), 5, 3, "Louder every 10 min · snooze 15 → 10 → 5 · 3 final calls"),
+    RELENTLESS("Relentless", 2, 4, 5, listOf(10, 5), 5, Int.MAX_VALUE, "Starts loud · every 5 min until you answer");
 }
 
 data class Task(
@@ -80,6 +80,8 @@ data class Settings(
     val sweepMinute: Int = 22 * 60 + 15,
     val weeklySkips: Int = 1,
     val autostartConfirmed: Boolean = false,
+    /** Xiaomi-family only: user confirmed "Display pop-up windows while running in background" + "Show on Lock screen". */
+    val popupsConfirmed: Boolean = false,
     val onboarded: Boolean = false,
 )
 
