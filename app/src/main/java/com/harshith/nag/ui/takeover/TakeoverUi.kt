@@ -1,6 +1,10 @@
 package com.harshith.nag.ui.takeover
 
+import android.content.Context
 import android.os.Build
+import android.os.SystemClock
+import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -70,6 +74,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -114,8 +119,10 @@ import com.harshith.nag.ui.PrimaryButton
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.Grotesk
 import com.harshith.nag.ui.theme.T
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -139,6 +146,27 @@ private data class Celebration(
 
 private val MILESTONES = setOf(3, 7, 14, 30, 50, 100, 365)
 
+/**
+ * Runs hold-to-finish motion at real speed. With the system animator scale at 0 a plain tween
+ * finishes instantly, which would turn a tap into "done"; the hold must always take its full time.
+ */
+private object HoldMotion : MotionDurationScale {
+    override val scaleFactor = 1f
+}
+
+/** CONFIRM where available (API 30+), a light tap before that. */
+private fun confirmHaptic(view: View) {
+    view.performHapticFeedback(
+        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.KEYBOARD_TAP,
+    )
+}
+
+/** How long a self-dismissing screen should stay up, stretched by the user's accessibility timeout. */
+private fun readableTimeout(ctx: Context, baseMs: Int): Long {
+    val am = ctx.getSystemService(AccessibilityManager::class.java) ?: return baseMs.toLong()
+    return am.getRecommendedTimeoutMillis(baseMs, AccessibilityManager.FLAG_CONTENT_TEXT).toLong()
+}
+
 @Composable
 fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
     val s by Store.state.collectAsState()
@@ -146,6 +174,8 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(15_000); now = System.currentTimeMillis() } }
     var celebrate by remember { mutableStateOf<Celebration?>(null) }
+    // Set once the sweep has been on screen, so clearing it ends on a closing moment instead of vanishing.
+    var sawSweep by remember { mutableStateOf(false) }
 
     if (mode == TakeoverActivity.MODE_TEST) {
         TestNag(onFinish)
@@ -161,8 +191,10 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
         celebrate != null -> "done"
         showing.isNotEmpty() -> "nag:" + showing.first().key
         mode == TakeoverActivity.MODE_SWEEP && sweepItems.isNotEmpty() -> "sweep"
+        mode == TakeoverActivity.MODE_SWEEP && sawSweep -> "swept"
         else -> "close"
     }
+    LaunchedEffect(screen) { if (screen == "sweep") sawSweep = true }
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         AnimatedContent(
@@ -210,6 +242,7 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
                     } else Box(Modifier.fillMaxSize())
                 }
                 target == "sweep" -> SweepScreen(s, onClose = onFinish)
+                target == "swept" -> SweptScreen(s, onFinish)
                 else -> {
                     LaunchedEffect(Unit) { delay(150); onFinish() }
                     Box(Modifier.fillMaxSize())
@@ -483,6 +516,10 @@ fun HoldRing(
     val holdMs by rememberUpdatedState(durationMs)
     val view = LocalView.current
     var pressed by remember { mutableStateOf(false) }
+    // A short tap shows how long to hold instead of silently resetting.
+    var hint by remember { mutableStateOf(false) }
+    var hintJob by remember { mutableStateOf<Job?>(null) }
+    val nudge = remember { Animatable(0f) }
     val pressScale by animateFloatAsState(if (pressed) 0.95f else 1f, spring(dampingRatio = 0.6f), label = "press")
 
     LaunchedEffect(Unit) {
@@ -508,7 +545,7 @@ fun HoldRing(
     Box(
         Modifier
             .size(size)
-            .offset { IntOffset((dx * density).roundToInt(), 0) }
+            .offset { IntOffset(((dx + nudge.value) * density).roundToInt(), 0) }
             .scale(pressScale)
             .semantics {
                 contentDescription = "Hold to finish"
@@ -518,7 +555,10 @@ fun HoldRing(
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true
-                    val job = scope.launch {
+                    hintJob?.cancel()
+                    hint = false
+                    val pressStart = SystemClock.uptimeMillis()
+                    val job = scope.launch(HoldMotion) {
                         prog.animateTo(1f, tween(((1f - prog.value) * holdMs).toInt().coerceAtLeast(1), easing = LinearEasing))
                         view.performHapticFeedback(
                             if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS,
@@ -529,9 +569,27 @@ fun HoldRing(
                     }
                     tryAwaitRelease()
                     pressed = false
-                    if (prog.value < 1f) {
+                    if (!job.isCompleted && prog.value < 1f) {
                         job.cancel()
-                        scope.launch { prog.animateTo(0f, tween(250, easing = FastOutSlowInEasing)) }
+                        val shortPress = SystemClock.uptimeMillis() - pressStart < 350 || prog.value < 0.2f
+                        scope.launch(HoldMotion) { prog.animateTo(0f, tween(250, easing = FastOutSlowInEasing)) }
+                        if (shortPress) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            hintJob = scope.launch(HoldMotion) {
+                                hint = true
+                                launch {
+                                    nudge.animateTo(
+                                        0f,
+                                        keyframes {
+                                            durationMillis = 300
+                                            0f at 0; 6f at 75; -6f at 150; 3f at 225; 0f at 300
+                                        },
+                                    )
+                                }
+                                delay(1500)
+                                hint = false
+                            }
+                        }
                     }
                 })
             },
@@ -552,7 +610,19 @@ fun HoldRing(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(Icons.Filled.Check, contentDescription = null, tint = progress, modifier = Modifier.size(40.dp))
             Spacer(Modifier.height(6.dp))
-            Text("Hold to finish", style = T.button.copy(color = content, fontSize = 15.sp))
+            AnimatedContent(
+                targetState = hint,
+                transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(180))) },
+                contentAlignment = Alignment.Center,
+                label = "holdHint",
+            ) { showHint ->
+                Text(
+                    if (showHint) "Keep holding · ${"%.1f".format(Locale.US, holdMs / 1000f)} s" else "Hold to finish",
+                    style = T.button.copy(color = content, fontSize = 15.sp),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
         }
     }
 }
@@ -565,6 +635,7 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
     val burst2 = remember { Animatable(0f) }
     val pop = remember { Animatable(0.4f) }
     val view = LocalView.current
+    val ctx = LocalContext.current
     var shown by remember { mutableIntStateOf(c.from) }
     LaunchedEffect(Unit) {
         if (c.special) {
@@ -578,7 +649,7 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
         delay(450)
         val steps = (c.to - c.from).coerceAtLeast(0)
         if (steps > 0) repeat(steps) { delay((400 / steps).toLong()); shown++ } else shown = c.to
-        delay(if (c.special) 3500 else 2000)
+        delay(readableTimeout(ctx, if (c.special) 3500 else 2000))
         onDone()
     }
     val headline = when {
@@ -671,6 +742,7 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
 @Composable
 private fun SweepScreen(s: AppState, onClose: () -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     val items = Rules.sweepItems(s)
     var total by remember { mutableIntStateOf(items.size) }
     if (items.size > total) total = items.size
@@ -713,22 +785,62 @@ private fun SweepScreen(s: AppState, onClose: () -> Unit) {
                 Text(t.title, style = T.h2.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text("Due ${Clock.time(n.minuteOfDay)} · went quiet after ${Rules.ordinal(maxOf(n.level, 1))} reminder", style = T.small.copy(fontSize = 14.sp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryButton("Did it", Modifier.weight(1f)) { Engine.done(ctx, n.key) }
-                    GhostButton("Forgot", Modifier.weight(1f)) { Engine.notToday(ctx, n.key, Choice.Forgot, null) }
+                    PrimaryButton("Did it", Modifier.weight(1f)) { confirmHaptic(view); Engine.done(ctx, n.key) }
+                    GhostButton("Forgot", Modifier.weight(1f)) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); Engine.notToday(ctx, n.key, Choice.Forgot, null) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GhostButton(if (tomorrowOk) "Tomorrow" else "Due tomorrow", Modifier.weight(1f), enabled = tomorrowOk) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         Engine.notToday(ctx, n.key, Choice.Tomorrow, null)
                     }
                     if (t.type == TaskType.HABIT) {
                         GhostButton(if (left > 0) "Skip · $left left" else "Skip · 0 left", Modifier.weight(1f), enabled = left > 0) {
-                            Engine.notToday(ctx, n.key, Choice.Skip, null)
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        Engine.notToday(ctx, n.key, Choice.Skip, null)
                         }
                     } else {
-                        GhostButton("Clear", Modifier.weight(1f)) { Engine.notToday(ctx, n.key, Choice.Clear, null) }
+                        GhostButton("Clear", Modifier.weight(1f)) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); Engine.notToday(ctx, n.key, Choice.Clear, null) }
                     }
                 }
             }
+        }
+    }
+}
+
+/** Closing moment after the last sweep item is answered. */
+@Composable
+private fun SweptScreen(s: AppState, onFinish: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val finish by rememberUpdatedState(onFinish)
+    var finished by remember { mutableStateOf(false) }
+    val close = { if (!finished) { finished = true; finish() } }
+    val today = remember { Clock.today() }
+    val sub = if (Rules.isPerfect(s, today)) "Perfect day · ${Rules.perfectDays(s, today)} in total." else "Clean slate tomorrow."
+    val pop = remember { Animatable(0.6f) }
+    BackHandler { close() }
+    LaunchedEffect(Unit) {
+        confirmHaptic(view)
+        launch { pop.animateTo(1f, spring(dampingRatio = 0.5f)) }
+        delay(readableTimeout(ctx, 1600))
+        close()
+    }
+    Box(
+        Modifier.fillMaxSize().background(C.Bg).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
+        ) {
+            Box(
+                Modifier.size(96.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value }.clip(CircleShape).background(C.Ember),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.Check, contentDescription = null, tint = C.Bg, modifier = Modifier.size(52.dp)) }
+            Spacer(Modifier.height(24.dp))
+            Text("Day closed.", style = T.h1.copy(fontSize = 40.sp), textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            Text(sub, style = T.body.copy(color = C.Muted), textAlign = TextAlign.Center)
         }
     }
 }
