@@ -1,8 +1,10 @@
 package com.harshith.nag.ui.takeover
 
 import android.content.Context
+import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Bundle
@@ -91,48 +93,71 @@ class TakeoverActivity : ComponentActivity() {
     }
 }
 
-/** Sound + vibration per escalation level. Alarm stream, stops after a minute or on answer. */
+/**
+ * Sound + vibration per escalation level. Alarm stream, stops after a minute or on answer.
+ * Reminders 1-2 follow the phone's silent/vibrate mode and Do Not Disturb; levels 3-4 always ring.
+ */
 object Sounder {
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var playingLevel = 0
     private var generation = 0
 
+    /** Ringer on silent, or Do Not Disturb filtering anything. Unknown filter counts as not silenced. */
+    fun isSilenced(ctx: Context): Boolean {
+        val am = ctx.getSystemService(AudioManager::class.java)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val filter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        return am?.ringerMode == AudioManager.RINGER_MODE_SILENT ||
+            (filter != NotificationManager.INTERRUPTION_FILTER_ALL && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN)
+    }
+
+    private fun isVibrateOnly(ctx: Context): Boolean =
+        ctx.getSystemService(AudioManager::class.java)?.ringerMode == AudioManager.RINGER_MODE_VIBRATE
+
     fun play(ctx: Context, level: Int, isFinal: Boolean) {
         val lvl = if (isFinal) 4 else level
-        if (lvl == playingLevel && player != null) return
+        if (lvl == playingLevel && (player != null || vibrator != null)) return
         stop()
         playingLevel = lvl
         val app = ctx.applicationContext
-        val uri = when (lvl) {
-            1, 2 -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        } ?: return
-        val vol = when (lvl) { 1 -> 0.35f; 2 -> 0.55f; 3 -> 0.8f; else -> 1f }
+        val early = lvl <= 2
+        if (early && isSilenced(app)) return
+        val vibrateOnly = early && isVibrateOnly(app)
         // Stop after a minute no matter what started (sound, vibration or both). L4's vibration
         // repeats forever on its own, so this must not depend on the player having started.
         val gen = ++generation
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (generation == gen) stop() }, 60_000)
-        player = runCatching {
-            MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build(),
-                )
-                setDataSource(app, uri)
-                isLooping = lvl >= 3
-                setVolume(vol, vol)
-                prepare()
-                start()
+        if (!vibrateOnly) {
+            val uri = when (lvl) {
+                1, 2 -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             }
-        }.getOrNull()
-        if (lvl >= 2) {
+            val vol = when (lvl) { 1 -> 0.35f; 2 -> 0.55f; 3 -> 0.8f; else -> 1f }
+            if (uri != null) {
+                player = runCatching {
+                    MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build(),
+                        )
+                        setDataSource(app, uri)
+                        isLooping = lvl >= 3
+                        setVolume(vol, vol)
+                        prepare()
+                        start()
+                    }
+                }.getOrNull()
+            }
+        }
+        if (lvl >= 2 || vibrateOnly) {
             val v = app.getSystemService(Vibrator::class.java)
             vibrator = v
             val pattern = when (lvl) {
+                1 -> longArrayOf(0, 250)
                 2 -> longArrayOf(0, 400, 300, 400)
                 3 -> longArrayOf(0, 600, 300, 600, 300, 600)
                 else -> longArrayOf(0, 800, 250, 800, 250, 800, 1200)
