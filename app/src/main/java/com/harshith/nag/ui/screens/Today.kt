@@ -14,6 +14,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -62,12 +65,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -77,6 +86,8 @@ import com.harshith.nag.data.AppState
 import com.harshith.nag.data.Occurrence
 import com.harshith.nag.data.Outcome
 import com.harshith.nag.data.RepeatKind
+import com.harshith.nag.data.TaskType
+import com.harshith.nag.engine.Choice
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Engine
 import com.harshith.nag.engine.Rules
@@ -86,6 +97,7 @@ import com.harshith.nag.ui.Flame
 import com.harshith.nag.ui.Nav
 import com.harshith.nag.ui.Pill
 import com.harshith.nag.ui.PrimaryButton
+import com.harshith.nag.ui.RollingCount
 import com.harshith.nag.ui.Screen
 import com.harshith.nag.ui.SectionLabel
 import com.harshith.nag.ui.takeover.NotTodaySheet
@@ -158,6 +170,23 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
     var sheetFor by remember { mutableStateOf<Item?>(null) }
     var sheetOpen by remember { mutableStateOf(false) }
     val openSheet: (Item) -> Unit = { sheetFor = it }
+    var showComing by rememberSaveable { mutableStateOf(false) }
+    // Next week's occurrences that can be answered ahead. X-a-week habits aren't pinned to a day.
+    val comingUp = remember(s, today) {
+        (today + 1..today + 7).map { d ->
+            d to Rules.occurrences(s, d).filter {
+                !(it.task.type == TaskType.HABIT && it.task.repeat == RepeatKind.X_PER_WEEK && !it.isExtra)
+            }
+        }.filter { it.second.isNotEmpty() }
+    }
+    // Last answer given on this screen (occurrence key to message), offered back for a few seconds.
+    var undo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(undo) {
+        if (undo != null) { delay(4000); undo = null }
+    }
+    val onDone: (Occurrence) -> Unit = { o -> undo = o.key to "Done · ${o.task.title}" }
+    // Taken back some other way (row's own tick or Undo): the bar would only undo nothing.
+    val onUndone: (Occurrence) -> Unit = { o -> if (undo?.first == o.key) undo = null }
     // Read-only check of the permissions a takeover can't work without. Re-checked each tick.
     val broken = remember(now, s.settings.autostartConfirmed) {
         permissionRows(ctx, s.settings.autostartConfirmed).filter { it.critical && !it.granted }
@@ -181,12 +210,22 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                 Row(rowAnim(), verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
                         Text(Clock.dayLabel(today), style = T.small)
-                        Text("Today", style = T.h1.copy(fontSize = 40.sp))
+                        Text("Today", style = T.h1.copy(fontSize = 40.sp), modifier = Modifier.semantics { heading() })
                     }
-                    Pill(
-                        if (perfect == 1) "1 perfect day" else "$perfect perfect days",
-                        icon = { Flame(16.dp) },
-                    )
+                    // Pill's look, with the count rolling when a perfect day lands.
+                    val pillStyle = T.small.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = C.Text)
+                    Row(
+                        Modifier.clip(CircleShape).background(C.S2).padding(horizontal = 12.dp, vertical = 6.dp)
+                            .clearAndSetSemantics { contentDescription = if (perfect == 1) "1 perfect day" else "$perfect perfect days" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Flame(16.dp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RollingCount(perfect, pillStyle)
+                            Text(if (perfect == 1) " perfect day" else " perfect days", style = pillStyle)
+                        }
+                    }
                     Spacer(Modifier.width(8.dp))
                     IconButton(
                         onClick = { nav.go(Screen.Settings) },
@@ -276,12 +315,12 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                 item(key = "lbl-now") { Box(rowAnim()) { SectionLabel("Now / up next") } }
                 now_.forEach { r ->
                     item(key = r.o.key) {
-                        Box(rowAnim()) { NaggingRow(s, r, now, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                        Box(rowAnim()) { NaggingRow(s, r, now, onLongPress = { openSheet(r) }, onDone = { onDone(r.o) }) { nav.go(Screen.Detail(r.o.task.id)) } }
                     }
                 }
                 if (upNext != null) item(key = upNext.o.key) {
                     Box(rowAnim()) {
-                        UpNextCard(s, upNext, now, onNotToday = { openSheet(upNext) }) { nav.go(Screen.Detail(upNext.o.task.id)) }
+                        UpNextCard(s, upNext, now, onNotToday = { openSheet(upNext) }, onDone = { onDone(upNext.o) }) { nav.go(Screen.Detail(upNext.o.task.id)) }
                     }
                 }
             }
@@ -294,6 +333,8 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                                 s, r, today,
                                 metaOverride = "${Clock.time(r.o.minuteOfDay)} · added after its time — tick it if you did it",
                                 onLongPress = { openSheet(r) },
+                                onDone = { onDone(r.o) },
+                                onUndone = { onUndone(r.o) },
                             ) { nav.go(Screen.Detail(r.o.task.id)) }
                         }
                     }
@@ -303,22 +344,50 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                 item(key = "lbl-later") { Box(rowAnim()) { SectionLabel("Later today") } }
                 later.forEach { r ->
                     item(key = r.o.key) {
-                        Box(rowAnim()) { TaskRow(s, r, today, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                        Box(rowAnim()) { TaskRow(s, r, today, onLongPress = { openSheet(r) }, onDone = { onDone(r.o) }, onUndone = { onUndone(r.o) }) { nav.go(Screen.Detail(r.o.task.id)) } }
                     }
                 }
             }
             if (finished.isNotEmpty()) {
                 item(key = "lbl-done-toggle") {
-                    Row(
-                        rowAnim().fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { showDone = !showDone }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Done · ${finished.size}", style = T.small, modifier = Modifier.weight(1f))
-                        Text(if (showDone) "Hide" else "Show", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
-                    }
+                    ToggleText("Done · ${finished.size}", showDone, rowAnim()) { showDone = !showDone }
                 }
                 if (showDone) finished.forEach { r ->
-                    item(key = r.o.key) { Box(rowAnim()) { TaskRow(s, r, today) { nav.go(Screen.Detail(r.o.task.id)) } } }
+                    item(key = r.o.key) {
+                        Box(rowAnim()) {
+                            TaskRow(s, r, today, onDone = { onDone(r.o) }, onUndone = { onUndone(r.o) }) { nav.go(Screen.Detail(r.o.task.id)) }
+                        }
+                    }
+                }
+            }
+
+            item(key = "lbl-coming") {
+                ToggleText("Coming up", showComing, rowAnim()) { showComing = !showComing }
+            }
+            if (showComing) {
+                if (comingUp.isEmpty()) {
+                    item(key = "lbl-coming-empty") { Text("Nothing scheduled this week", style = T.small, modifier = rowAnim()) }
+                }
+                comingUp.forEach { (d, list) ->
+                    item(key = "lbl-day-$d") {
+                        Text(
+                            if (d == today + 1) "Tomorrow" else Clock.shortDay(d),
+                            style = T.small.copy(letterSpacing = 0.3.sp),
+                            modifier = rowAnim().padding(top = 4.dp),
+                        )
+                    }
+                    list.forEach { o ->
+                        item(key = "c-" + o.key) {
+                            Box(rowAnim()) {
+                                ComingRow(
+                                    o = o, outcome = s.records[o.key]?.outcome,
+                                    onOpen = { nav.go(Screen.Detail(o.task.id)) },
+                                    onNotThatDay = { openSheet(Item(o, Status.UPCOMING, null)) },
+                                    onUndone = { onUndone(o) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -329,7 +398,126 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                 onOpened = { sheetOpen = true },
                 onClose = { sheetOpen = false },
                 onClosed = { sheetFor = null },
+                onAnswered = { choice ->
+                    val o = target.o
+                    val future = o.day > today
+                    val what = when (choice) {
+                        Choice.Rest -> "Rest day"
+                        is Choice.Later -> if (future) "Later that day" else "Later today"
+                        Choice.Tomorrow -> if (future) "Moved to next day" else "Moved to tomorrow"
+                        Choice.Skip -> "Skipped"
+                        Choice.Clear -> "Cleared"
+                        Choice.Forgot -> null
+                    }
+                    if (what != null) undo = o.key to "$what · ${o.task.title}"
+                },
             )
+        }
+
+        UndoBar(
+            undo = undo,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                // Clears the add button: its 96.dp bottom offset + 60.dp height + 12.dp gap.
+                .padding(start = 20.dp, end = 20.dp, bottom = 168.dp),
+        ) { key ->
+            view.rejectHaptic()
+            Engine.undo(ctx, key)
+            undo = null
+        }
+    }
+}
+
+/** Section toggle: a muted label with a Show/Hide link, the whole row tappable. */
+@Composable
+private fun ToggleText(label: String, expanded: Boolean, modifier: Modifier = Modifier, onToggle: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = if (expanded) "Hide" else "Show", onClick = onToggle).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = T.small, modifier = Modifier.weight(1f))
+        Text(if (expanded) "Hide" else "Show", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** A compact "Coming up" row: answer a later occurrence ahead of time, or take that answer back. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ComingRow(o: Occurrence, outcome: Outcome?, onOpen: () -> Unit, onNotThatDay: () -> Unit, onUndone: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val answered = outcome != null
+    val label = when (outcome) {
+        null -> null
+        Outcome.SKIPPED -> "Skipped ahead"
+        Outcome.MOVED -> "Moved"
+        Outcome.CLEARED -> "Cleared"
+        Outcome.REST -> "Rest"
+        Outcome.DONE, Outcome.LATE -> "Done"
+        Outcome.MISSED -> "Missed"
+    }
+    val click = if (answered) Modifier.clickable(onClick = onOpen)
+    else Modifier.combinedClickable(onLongClickLabel = "Not that day", onLongClick = onNotThatDay, onClick = onOpen)
+    val actionStyle = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).then(click).padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(o.task.title, style = T.body.copy(color = if (answered) C.Muted else C.Text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Clock.time(o.minuteOfDay) + if (label != null) " · $label" else "", style = T.small)
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button) {
+                    if (answered) {
+                        view.rejectHaptic()
+                        Engine.undo(ctx, o.key)
+                        onUndone()
+                        Toast.makeText(ctx, "Undone — ${o.task.title} is back on ${Clock.shortDay(o.day)}", Toast.LENGTH_SHORT).show()
+                    } else onNotThatDay()
+                }
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (answered) "Undo" else "Not that day", style = actionStyle)
+        }
+    }
+}
+
+/**
+ * Snackbar-style "Undo" offered after a tick-off or a Not-today answer. Holds the last message
+ * while it animates out so the text doesn't vanish mid-fade.
+ */
+@Composable
+private fun UndoBar(undo: Pair<String, String>?, modifier: Modifier = Modifier, onUndo: (String) -> Unit) {
+    var last by remember { mutableStateOf(undo) }
+    if (undo != null) last = undo
+    AnimatedVisibility(
+        visible = undo != null,
+        modifier = modifier,
+        enter = fadeIn() + slideInVertically { it / 2 },
+        exit = fadeOut(),
+    ) {
+        val shown = last ?: return@AnimatedVisibility
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.S3)
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                shown.second, style = T.small.copy(color = C.Text), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = "Undo") { onUndo(shown.first) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Undo", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+            }
         }
     }
 }
@@ -342,7 +530,7 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
 @Composable
 private fun NotTodayDialog(
     s: AppState, item: Item, now: Long, open: Boolean,
-    onOpened: () -> Unit, onClose: () -> Unit, onClosed: () -> Unit,
+    onOpened: () -> Unit, onClose: () -> Unit, onClosed: () -> Unit, onAnswered: (Choice) -> Unit,
 ) {
     val ctx = LocalContext.current
     val o = item.o
@@ -365,6 +553,7 @@ private fun NotTodayDialog(
                 onCancel = onClose,
                 onChoose = { choice, reason ->
                     Engine.notToday(ctx, o.key, choice, reason)
+                    onAnswered(choice)
                     onClose()
                 },
             )
@@ -373,7 +562,7 @@ private fun NotTodayDialog(
 }
 
 @Composable
-private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, onOpen: () -> Unit) {
+private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, onDone: () -> Unit, onOpen: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val mins = ((Clock.at(r.o.day, r.o.minuteOfDay) - now) / 60_000).coerceAtLeast(0)
@@ -400,6 +589,7 @@ private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, 
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
                     view.confirmHaptic()
                     Engine.markDone(ctx, r.o)
+                    onDone()
                 }.padding(vertical = 6.dp),
             )
             Text(
@@ -412,13 +602,13 @@ private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, 
 }
 
 @Composable
-private fun NaggingRow(s: AppState, r: Item, now: Long, onLongPress: () -> Unit, onOpen: () -> Unit) {
+private fun NaggingRow(s: AppState, r: Item, now: Long, onLongPress: () -> Unit, onDone: () -> Unit, onOpen: () -> Unit) {
     val ctx = LocalContext.current
     val n = s.nags[r.o.key]
     val late = ((now - Clock.at(r.o.day, r.o.minuteOfDay)) / 60_000).coerceAtLeast(0)
     Card(color = C.S2, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Not today") {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CheckCircle(false) { Engine.markDone(ctx, r.o) }
+            CheckCircle(false) { Engine.markDone(ctx, r.o); onDone() }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(r.o.task.title, style = T.body)
@@ -438,6 +628,8 @@ private fun TaskRow(
     today: Long,
     metaOverride: String? = null,
     onLongPress: (() -> Unit)? = null,
+    onDone: () -> Unit = {},
+    onUndone: () -> Unit = {},
     onOpen: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -472,6 +664,7 @@ private fun TaskRow(
                     .clickable(role = Role.Button, onClickLabel = "Undo") {
                         view.rejectHaptic()
                         Engine.undo(ctx, r.o.key)
+                        onUndone()
                         Toast.makeText(ctx, "Undone — ${t.title} is open again", Toast.LENGTH_SHORT).show()
                     },
                 contentAlignment = Alignment.Center,
@@ -480,7 +673,13 @@ private fun TaskRow(
             }
         } else {
             CheckCircle(done) {
-                if (done) Engine.undo(ctx, r.o.key) else Engine.markDone(ctx, r.o)
+                if (done) {
+                    Engine.undo(ctx, r.o.key)
+                    onUndone()
+                } else {
+                    Engine.markDone(ctx, r.o)
+                    onDone()
+                }
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -498,7 +697,7 @@ private fun TaskRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Flame(13.dp, C.Muted)
                 Spacer(Modifier.width(3.dp))
-                Text("$streak", style = T.small)
+                RollingCount(streak, T.small)
             }
         }
     }
