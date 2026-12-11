@@ -34,6 +34,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -154,10 +156,28 @@ fun TopBar(title: String? = null, onBack: () -> Unit, actions: @Composable RowSc
     }
 }
 
-/** A row of 7 small day dots (oldest → today). */
+/** TalkBack summary of a row of day dots, e.g. "Last 7 days: 4 done, 1 missed". Late counts as done. */
+fun dayDotsDescription(cells: List<Rules.Cell>): String {
+    val done = cells.count { it == Rules.Cell.DONE || it == Rules.Cell.LATE }
+    val missed = cells.count { it == Rules.Cell.MISSED }
+    val skipped = cells.count { it == Rules.Cell.SKIPPED }
+    val parts = listOfNotNull(
+        if (done > 0) "$done done" else null,
+        if (missed > 0) "$missed missed" else null,
+        if (skipped > 0) "$skipped skipped" else null,
+    )
+    val span = "Last ${cells.size} days"
+    return if (parts.isEmpty()) "$span: nothing recorded" else "$span: ${parts.joinToString(", ")}"
+}
+
+/** A row of 7 small day dots (oldest → today). Read out as one summary by TalkBack. */
 @Composable
 fun DayDots(cells: List<Rules.Cell>, size: Dp = 10.dp) {
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    val description = dayDotsDescription(cells)
+    Row(
+        Modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         cells.forEach { CellBox(it, size, 3.dp) }
     }
 }
