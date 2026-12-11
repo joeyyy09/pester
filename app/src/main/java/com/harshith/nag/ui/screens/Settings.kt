@@ -15,6 +15,21 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.stateDescription
+import com.harshith.nag.ui.Bar
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +40,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
 import com.harshith.nag.data.Profile
 import com.harshith.nag.data.Store
+import com.harshith.nag.data.Task
 import com.harshith.nag.data.TaskType
 import com.harshith.nag.engine.Alerts
 import com.harshith.nag.engine.Clock
@@ -92,7 +111,9 @@ private enum class TimeField { QUIET_START, QUIET_END, SWEEP }
 @Composable
 fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
     val ctx = LocalContext.current
-    val perms = remember(resumes, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
+    val perms = remember(resumes, s.settings.autostartConfirmed, s.settings.popupsConfirmed) {
+        permissionRows(ctx, s.settings.autostartConfirmed, s.settings.popupsConfirmed)
+    }
     val ok = perms.count { it.granted }
     var editing by remember { mutableStateOf<TimeField?>(null) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
@@ -115,7 +136,10 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
 
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 48.dp),
+        contentPadding = PaddingValues(
+            start = 20.dp, end = 20.dp, top = 4.dp,
+            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 48.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { TopBar("Settings", onBack = { nav.back() }) }
@@ -154,14 +178,23 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         item { SectionLabel("Timing") }
         item {
             Card(padding = PaddingValues(0.dp)) {
-                SettingRow("Quiet hours start", Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
-                SettingRow("Quiet hours end", Clock.time(set.quietEnd)) { editing = TimeField.QUIET_END }
+                val quietOff = set.quietStart == set.quietEnd
+                SettingRow("Quiet hours start", if (quietOff) "Off" else Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
+                SettingRow("Quiet hours end", if (quietOff) "Off" else Clock.time(set.quietEnd)) { editing = TimeField.QUIET_END }
                 val sweepAt = Engine.sweepMinute(set)
                 SettingRow(
                     "Evening sweep",
                     if (sweepAt == set.sweepMinute) Clock.time(set.sweepMinute)
                     else "${Clock.time(set.sweepMinute)} · runs ${Clock.time(sweepAt)} (quiet hours)",
                 ) { editing = TimeField.SWEEP }
+            }
+        }
+        if (set.quietStart == set.quietEnd) {
+            item {
+                Text(
+                    "Quiet hours are off. Set different start and end times to turn them on.",
+                    style = T.small, modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
         item {
@@ -242,20 +275,27 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                             TimeField.SWEEP -> it.copy(sweepMinute = m)
                         }
                     }
+                    if (field != TimeField.SWEEP) {
+                        val qs = if (field == TimeField.QUIET_START) m else set.quietStart
+                        val qe = if (field == TimeField.QUIET_END) m else set.quietEnd
+                        quietOverlapMessage(s.tasks.filter { !it.archived && Clock.inQuiet(it.minuteOfDay, qs, qe) })
+                            ?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+                    }
                     editing = null
                 }) { Text("OK", color = C.Ember) }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel", color = C.Muted) } },
-            text = {
-                TimePicker(
-                    state = st,
-                    colors = TimePickerDefaults.colors(
-                        clockDialColor = C.S1, selectorColor = C.Ember, timeSelectorSelectedContainerColor = C.Ember,
-                        timeSelectorSelectedContentColor = C.Bg, periodSelectorSelectedContainerColor = C.Ember,
-                        periodSelectorSelectedContentColor = C.Bg, clockDialSelectedContentColor = C.Bg,
-                    ),
+            title = {
+                Text(
+                    when (field) {
+                        TimeField.QUIET_START -> "Quiet hours start"
+                        TimeField.QUIET_END -> "Quiet hours end"
+                        TimeField.SWEEP -> "Evening sweep"
+                    },
+                    style = T.body.copy(fontWeight = FontWeight.SemiBold),
                 )
             },
+            text = { TimePicker(state = st, colors = pickerColors()) },
         )
     }
 
@@ -298,6 +338,30 @@ private fun SettingRow(label: String, value: String, onLongClick: (() -> Unit)? 
         Spacer(Modifier.width(12.dp))
         Text(value, style = T.body.copy(color = C.Ember))
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun pickerColors() = TimePickerDefaults.colors(
+    clockDialColor = C.S1, selectorColor = C.Ember, timeSelectorSelectedContainerColor = C.Ember,
+    timeSelectorSelectedContentColor = C.Bg, timeSelectorUnselectedContainerColor = C.S1,
+    timeSelectorUnselectedContentColor = C.Text, periodSelectorSelectedContainerColor = C.Ember,
+    periodSelectorSelectedContentColor = C.Bg, periodSelectorUnselectedContentColor = C.Muted,
+    clockDialSelectedContentColor = C.Bg, clockDialUnselectedContentColor = C.Text,
+    periodSelectorBorderColor = C.Line2,
+)
+
+/** "2 habits now fall inside quiet hours: Read, Walk +1 more", or null when nothing overlaps. */
+private fun quietOverlapMessage(hit: List<Task>): String? {
+    val n = hit.size
+    if (n == 0) return null
+    val noun = when {
+        hit.all { it.type == TaskType.HABIT } -> if (n == 1) "habit" else "habits"
+        hit.all { it.type == TaskType.ONE_OFF } -> if (n == 1) "reminder" else "reminders"
+        else -> "tasks"
+    }
+    val names = hit.take(2).joinToString(", ") { it.title } + if (n > 2) " +${n - 2} more" else ""
+    return "$n $noun now ${if (n == 1) "falls" else "fall"} inside quiet hours: $names"
 }
 
 private fun testNagMessage(ctx: Context): String {
@@ -394,7 +458,37 @@ data class PermRow(
     val critical: Boolean = false,
     /** Shown instead of "Granted"/"Confirmed" when the row is satisfied without user action. */
     val grantedLabel: String? = null,
+    /** For [confirmedOnly] rows: stores the user's "I've checked this" (true) or "Undo confirmation" (false). */
+    val onConfirm: ((Boolean) -> Unit)? = null,
 )
+
+/** Xiaomi / Redmi / Poco ROMs (MIUI, HyperOS) gate pop-ups and lock-screen display behind their own switches. */
+private val MIUI_MAKERS = setOf("xiaomi", "redmi", "poco")
+
+/** Opens MIUI's per-app "Other permissions" editor, falling back to App info. */
+private fun openMiuiPermissionEditor(ctx: Context) {
+    val opened = listOf(
+        "com.miui.permcenter.permissions.PermissionsEditorActivity",
+        "com.miui.permcenter.permissions.AppPermissionsEditorActivity",
+    ).any { cls ->
+        runCatching {
+            ctx.startActivity(
+                Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .setClassName("com.miui.securitycenter", cls)
+                    .putExtra("extra_pkgname", ctx.packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+    }
+    if (!opened) {
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
 
 /** Phone makers whose ROMs block apps from starting after reboot unless the user allows it. */
 private val AUTOSTART_RESTRICTED = setOf(
@@ -441,7 +535,7 @@ private fun openAutostartSettings(ctx: Context) {
     }
 }
 
-fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
+fun permissionRows(ctx: Context, autostartConfirmed: Boolean, popupsConfirmed: Boolean = false): List<PermRow> {
     val pkg = Uri.parse("package:${ctx.packageName}")
     val am = ctx.getSystemService(AlarmManager::class.java)
     val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -492,17 +586,27 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
         helpLabel = if (restrictedHint) "Open App info" else null,
         helpAction = if (restrictedHint) open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) else null,
     )
+    val maker = Build.MANUFACTURER.orEmpty().lowercase()
+    if (maker in MIUI_MAKERS) {
+        rows += PermRow(
+            "Pop-ups & lock screen",
+            "On Xiaomi: Other permissions → turn on Display pop-up windows while running in background and Show on Lock screen",
+            granted = popupsConfirmed, confirmedOnly = true, critical = false,
+            action = ::openMiuiPermissionEditor,
+            onConfirm = { v -> Engine.updateSettings(ctx) { it.copy(popupsConfirmed = v) } },
+        )
+    }
     rows += PermRow(
         "Battery optimisation off", "Stops the system from delaying nags",
         pm.isIgnoringBatteryOptimizations(ctx.packageName),
         action = open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)),
     )
-    val maker = Build.MANUFACTURER.orEmpty().lowercase()
     rows += if (maker in AUTOSTART_RESTRICTED) {
         PermRow(
             "Autostart", autostartWhy(maker),
             autostartConfirmed, confirmedOnly = true,
             action = ::openAutostartSettings,
+            onConfirm = { v -> Engine.updateSettings(ctx) { it.copy(autostartConfirmed = v) } },
         )
     } else {
         PermRow(
@@ -518,7 +622,23 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
 fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
     val ctx = LocalContext.current
     var bump by remember { mutableStateOf(0) }
-    val rows = remember(resumes, bump, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
+    val rows = remember(resumes, bump, s.settings.autostartConfirmed, s.settings.popupsConfirmed) {
+        permissionRows(ctx, s.settings.autostartConfirmed, s.settings.popupsConfirmed)
+    }
+    // One confirm tick when a switch flips to granted (never on first composition).
+    val view = LocalView.current
+    val grantedNow = rows.map { it.title to it.granted }
+    var grantedSeen by remember { mutableStateOf<List<Pair<String, Boolean>>?>(null) }
+    LaunchedEffect(grantedNow) {
+        val before = grantedSeen?.toMap()
+        if (before != null && grantedNow.any { (t, g) -> g && before[t] == false }) {
+            view.performHapticFeedback(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+                else HapticFeedbackConstants.KEYBOARD_TAP,
+            )
+        }
+        grantedSeen = grantedNow
+    }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // Denied for good ("Don't ask again" or denied twice): the dialog won't show any more,
         // so send the user to the app's notification settings instead.
@@ -541,9 +661,26 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                 if (first) {
                     Spacer(Modifier.height(24.dp))
                     Text("Let Pester pester you", style = T.h1, modifier = Modifier.semantics { heading() })
+                    val k = rows.count { it.granted }
+                    val n = rows.size
+                    val left = n - k
                     Text(
-                        "Six switches make the takeover work. It takes a minute, and you only do it once.",
+                        when (left) {
+                            0 -> "All set. Send yourself a test nag to see it work."
+                            1 -> "1 switch left to make the takeover work. You only do this once."
+                            else -> "$left switches left to make the takeover work. You only do this once."
+                        },
                         style = T.small.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                    )
+                    Text("$k of $n ready", style = T.small.copy(color = C.Text, fontWeight = FontWeight.SemiBold))
+                    Spacer(Modifier.height(6.dp))
+                    val progress by animateFloatAsState(if (n == 0) 1f else k / n.toFloat(), spring(), label = "permProgress")
+                    Bar(
+                        progress,
+                        modifier = Modifier.padding(bottom = 8.dp).semantics {
+                            progressBarRangeInfo = ProgressBarRangeInfo(if (n == 0) 1f else k / n.toFloat(), 0f..1f)
+                            stateDescription = "$k of $n done"
+                        },
                     )
                 } else TopBar("Permissions", onBack = { nav.back() })
             }
@@ -565,23 +702,32 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                                 Text(r.why, style = T.small)
                             }
                             Spacer(Modifier.width(10.dp))
-                            if (r.granted) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.Check, null, tint = C.Ember, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(r.grantedLabel ?: if (r.confirmedOnly) "Confirmed" else "Granted", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+                            AnimatedContent(
+                                targetState = r.granted,
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) + scaleIn(spring(dampingRatio = 0.5f), initialScale = 0.6f))
+                                        .togetherWith(fadeOut(tween(120)))
+                                },
+                                label = "permState",
+                            ) { granted ->
+                                if (granted) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Check, null, tint = C.Ember, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(r.grantedLabel ?: if (r.confirmedOnly) "Confirmed" else "Granted", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+                                    }
+                                } else {
+                                    Box(
+                                        Modifier.clip(CircleShape).background(C.Ember).clickable(role = Role.Button) {
+                                            if (r.title == "Notifications" && Build.VERSION.SDK_INT >= 33 &&
+                                                ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else r.action(ctx)
+                                        }.heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) { Text("Allow", style = T.button.copy(color = C.Bg, fontSize = 14.sp)) }
                                 }
-                            } else {
-                                Box(
-                                    Modifier.clip(CircleShape).background(C.Ember).clickable(role = Role.Button) {
-                                        if (r.title == "Notifications" && Build.VERSION.SDK_INT >= 33 &&
-                                            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else r.action(ctx)
-                                    }.heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) { Text("Allow", style = T.button.copy(color = C.Bg, fontSize = 14.sp)) }
                             }
                         }
                         if (!r.granted && r.helpText != null) {
@@ -604,7 +750,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                                 if (r.granted) "Undo confirmation" else "I've checked this",
                                 style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
-                                    Engine.updateSettings(ctx) { it.copy(autostartConfirmed = !r.granted) }
+                                    r.onConfirm?.invoke(!r.granted)
                                 }.heightIn(min = 44.dp).padding(vertical = 12.dp),
                             )
                         }
@@ -627,15 +773,32 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                 Toast.makeText(ctx, testNagMessage(ctx), Toast.LENGTH_LONG).show()
             }
             if (first) {
-                Text(
-                    "Continue to Pester",
-                    style = T.button.copy(color = C.Muted),
-                    modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            Engine.updateSettings(ctx) { it.copy(onboarded = true) }
-                            nav.tab(Screen.Today)
-                        }.padding(12.dp),
-                )
+                val finish: () -> Unit = {
+                    Engine.updateSettings(ctx) { it.copy(onboarded = true) }
+                    nav.tab(Screen.Today)
+                }
+                AnimatedContent(
+                    targetState = rows.none { it.critical && !it.granted },
+                    transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(120))) },
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "continue",
+                ) { ready ->
+                    if (ready) {
+                        PrimaryButton("Continue to Pester", modifier = Modifier.fillMaxWidth(), onClick = finish)
+                    } else {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Continue anyway",
+                                style = T.button.copy(color = C.Muted),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                    .clickable(role = Role.Button, onClick = finish)
+                                    .heightIn(min = 48.dp).padding(12.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

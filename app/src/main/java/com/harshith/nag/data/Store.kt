@@ -227,6 +227,7 @@ object Store {
             put("qs", s.settings.quietStart); put("qe", s.settings.quietEnd)
             put("sw", s.settings.sweepMinute); put("skips", s.settings.weeklySkips)
             put("auto", s.settings.autostartConfirmed); put("onb", s.settings.onboarded)
+            put("pop", s.settings.popupsConfirmed)
         })
         put("closed", s.closedThroughDay)
         put("sweepDay", s.sweepShownDay)
@@ -306,6 +307,7 @@ object Store {
             sweepMinute = so.optInt("sw", d.sweepMinute).coerceIn(0, 1439),
             weeklySkips = so.optInt("skips", d.weeklySkips).coerceIn(0, 7),
             autostartConfirmed = so.optBoolean("auto"), onboarded = so.optBoolean("onb"),
+            popupsConfirmed = so.optBoolean("pop"),
         )
         return AppState(
             tasks = tasks, extras = extras, records = records, nags = nags, started = started, settings = settings,
