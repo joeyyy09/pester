@@ -9,6 +9,8 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.WindowManager
@@ -130,6 +132,9 @@ object Sounder {
     private var vibrator: Vibrator? = null
     private var playingLevel = 0
     private var generation = 0
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+
+    private const val RAMP_STEP_MS = 500L
 
     /** Ringer on silent, or Do Not Disturb filtering anything. Unknown filter counts as not silenced. */
     fun isSilenced(ctx: Context): Boolean {
@@ -163,7 +168,7 @@ object Sounder {
         // Stop after a minute no matter what started (sound, vibration or both). L4's vibration
         // repeats forever on its own, so this must not depend on the player having started.
         val gen = ++generation
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (generation == gen) stop() }, 60_000)
+        handler.postDelayed({ if (generation == gen) stop() }, 60_000)
         if (!vibrateOnly) {
             val uri = when (lvl) {
                 1, 2 -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -171,6 +176,9 @@ object Sounder {
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             }
             val vol = when (lvl) { 1 -> 0.35f; 2 -> 0.55f; 3 -> 0.8f; else -> 1f }
+            // The looping alarm (L3/L4) starts at 30% and swells to full over a few seconds.
+            val crescendo = lvl >= 3
+            val startVol = if (crescendo) vol * 0.3f else vol
             if (uri != null) {
                 player = runCatching {
                     MediaPlayer().apply {
@@ -182,11 +190,12 @@ object Sounder {
                         )
                         setDataSource(app, uri)
                         isLooping = lvl >= 3
-                        setVolume(vol, vol)
+                        setVolume(startVol, startVol)
                         prepare()
                         start()
                     }
                 }.getOrNull()
+                if (crescendo) rampUp(gen, startVol, vol, if (lvl == 3) 6_000L else 4_000L)
             }
         }
         if (lvl >= 2 || vibrateOnly) {
@@ -199,6 +208,18 @@ object Sounder {
                 else -> longArrayOf(0, 800, 250, 800, 250, 800, 1200)
             }
             runCatching { v?.vibrate(VibrationEffect.createWaveform(pattern, if (lvl >= 4) 0 else -1)) }
+        }
+    }
+
+    /** Linear volume ramp in 500ms steps. Ends on its own once stop()/play() replaces the player. */
+    private fun rampUp(gen: Int, from: Float, to: Float, totalMs: Long) {
+        val p = player ?: return
+        val steps = (totalMs / RAMP_STEP_MS).toInt()
+        for (i in 1..steps) {
+            val v = from + (to - from) * i / steps
+            handler.postDelayed({
+                if (player === p && generation == gen) runCatching { p.setVolume(v, v) }
+            }, i * RAMP_STEP_MS)
         }
     }
 
