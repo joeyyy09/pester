@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -99,7 +102,7 @@ fun ChoiceChip(text: String, selected: Boolean, modifier: Modifier = Modifier, e
             .clip(CircleShape)
             .background(if (selected) C.Ember else Color.Transparent)
             .border(1.5.dp, if (selected) C.Ember else C.Line2, CircleShape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -116,30 +119,38 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
     Box(
         modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) bg else C.S3)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = T.button.copy(color = if (enabled) fg else C.Muted, fontWeight = FontWeight.Bold)) }
+    ) {
+        Text(
+            text,
+            style = T.button.copy(color = if (enabled) fg else C.Muted, fontWeight = FontWeight.Bold),
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable
 fun GhostButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, border: Color = C.Line2, fg: Color = C.Text, bg: Color = Color.Transparent, onClick: () -> Unit) {
     Box(
         modifier
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
             .border(BorderStroke(1.5.dp, border), RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = T.button.copy(color = if (enabled) fg else C.Muted)) }
+    ) { Text(text, style = T.button.copy(color = if (enabled) fg else C.Muted), textAlign = TextAlign.Center) }
 }
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = T.small.copy(letterSpacing = 0.3.sp), modifier = modifier.padding(top = 8.dp, bottom = 4.dp))
+    Text(text, style = T.small.copy(letterSpacing = 0.3.sp), modifier = modifier.padding(top = 8.dp, bottom = 4.dp).semantics { heading() })
 }
 
 @Composable
@@ -150,7 +161,7 @@ fun TopBar(title: String? = null, onBack: () -> Unit, actions: @Composable RowSc
         }
         if (title != null) {
             Spacer(Modifier.width(12.dp))
-            Text(title, style = T.h3, modifier = Modifier.weight(1f))
+            Text(title, style = T.h3, modifier = Modifier.weight(1f).semantics { heading() })
         } else Spacer(Modifier.weight(1f))
         actions()
     }

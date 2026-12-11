@@ -6,12 +6,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +22,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -51,7 +57,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.Store
@@ -78,12 +86,24 @@ sealed class Screen {
     data object Permissions : Screen()
 }
 
+/** How the last navigation happened; drives the direction of the screen transition. */
+enum class NavOp { PUSH, POP, TAB }
+
 class Nav(start: Screen) {
     val stack = mutableStateListOf(start)
     val current get() = stack.last()
-    fun go(s: Screen) { stack.add(s) }
-    fun tab(s: Screen) { stack.clear(); stack.add(s) }
-    fun back(): Boolean = if (stack.size > 1) { stack.removeAt(stack.lastIndex); true } else false
+
+    /** Not saved: a restored stack starts with a plain fade ([NavOp.TAB]). */
+    var lastOp by mutableStateOf(NavOp.TAB)
+        private set
+
+    fun go(s: Screen) { lastOp = NavOp.PUSH; stack.add(s) }
+    fun tab(s: Screen) { lastOp = NavOp.TAB; stack.clear(); stack.add(s) }
+    fun back(): Boolean = if (stack.size > 1) {
+        lastOp = NavOp.POP
+        stack.removeAt(stack.lastIndex)
+        true
+    } else false
 
     /** Rebuilds a saved stack (never empty: [screens] must have at least one entry). */
     constructor(screens: List<Screen>) : this(screens.first()) {
@@ -155,15 +175,18 @@ private fun App(resumes: Int) {
 
     val start = { if (s.settings.onboarded) Screen.Today else Screen.Permissions }
     val nav = rememberSaveable(saver = Nav.saver(start)) { Nav(start()) }
-    BackHandler(enabled = nav.stack.size > 1) { nav.back() }
-
     val cur = nav.current
     val isTab = cur == Screen.Today || cur == Screen.Habits || cur == Screen.Stats
+    // Back on Habits/Stats goes to Today first; back on Today leaves the app.
+    BackHandler(enabled = nav.stack.size > 1 || cur == Screen.Habits || cur == Screen.Stats) {
+        if (!nav.back()) nav.tab(Screen.Today)
+    }
+    val dir = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         AnimatedContent(
             targetState = cur,
-            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+            transitionSpec = { screenTransition(nav.lastOp, dir) },
             label = "screen",
             modifier = Modifier.fillMaxSize().statusBarsPadding(),
         ) { screen ->
@@ -205,12 +228,25 @@ private fun App(resumes: Int) {
     }
 }
 
+/** Tabs cross-fade; pushes slide in from the end, pops slide back from the start (mirrored in RTL). */
+private fun screenTransition(op: NavOp, dir: Int): ContentTransform = when (op) {
+    NavOp.TAB -> fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+    NavOp.PUSH -> (
+        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 6 } + fadeIn(tween(220))) togetherWith
+            (slideOutHorizontally(tween(260)) { -dir * it / 12 } + fadeOut(tween(160)))
+        ).apply { targetContentZIndex = 1f }
+    NavOp.POP -> (
+        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -dir * it / 12 } + fadeIn(tween(220))) togetherWith
+            (slideOutHorizontally(tween(260)) { dir * it / 6 } + fadeOut(tween(160)))
+        ).apply { targetContentZIndex = -1f }
+}
+
 @Composable
 private fun BottomBar(cur: Screen, nav: Nav, modifier: Modifier) {
     Column(modifier.fillMaxWidth().background(C.Bg)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(C.S3))
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().height(72.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 72.dp).selectableGroup(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -225,7 +261,7 @@ private fun BottomBar(cur: Screen, nav: Nav, modifier: Modifier) {
 private fun Tab(label: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
     val color = if (selected) C.Ember else C.Muted
     Column(
-        Modifier.clip(CircleShape).clickable(role = Role.Tab, onClick = onClick).widthIn(min = 72.dp).padding(8.dp),
+        Modifier.clip(CircleShape).selectable(selected = selected, role = Role.Tab, onClick = onClick).widthIn(min = 72.dp).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, contentDescription = null, tint = color)
