@@ -1,5 +1,6 @@
 package com.harshith.nag.engine
 
+import android.content.Context
 import com.harshith.nag.data.AppState
 import com.harshith.nag.data.Occurrence
 import com.harshith.nag.data.Outcome
@@ -33,12 +34,21 @@ object Clock {
     fun dow(day: Long): Int = LocalDate.ofEpochDay(day).dayOfWeek.value // 1 = Mon
     fun weekStart(day: Long): Long = day - (dow(day) - 1)
 
-    private val hm = DateTimeFormatter.ofPattern("h:mm", Locale.getDefault())
+    private var app: Context? = null
+
+    /** Called once from [com.harshith.nag.NagApp.onCreate] so times follow the phone's 12/24-hour setting. */
+    fun init(ctx: Context) { app = ctx.applicationContext }
+
+    /** Read live, so flipping the system setting applies on the next render / tick. */
+    val use24: Boolean get() = app?.let { android.text.format.DateFormat.is24HourFormat(it) } ?: false
+
+    private val hm12 = DateTimeFormatter.ofPattern("h:mm", Locale.getDefault())
+    private val hm24 = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     private val ampm = DateTimeFormatter.ofPattern("a", Locale.ENGLISH)
 
-    fun hm(minute: Int): String = LocalTime.of(minute / 60, minute % 60).format(hm)
-    fun ampm(minute: Int): String = LocalTime.of(minute / 60, minute % 60).format(ampm).uppercase()
-    fun time(minute: Int): String = "${hm(minute)} ${ampm(minute)}"
+    fun hm(minute: Int): String = LocalTime.of(minute / 60, minute % 60).format(if (use24) hm24 else hm12)
+    fun ampm(minute: Int): String = if (use24) "" else LocalTime.of(minute / 60, minute % 60).format(ampm).uppercase()
+    fun time(minute: Int): String = if (use24) hm(minute) else "${hm(minute)} ${ampm(minute)}"
     fun timeOf(millis: Long): String {
         val t = Instant.ofEpochMilli(millis).atZone(zone()).toLocalTime()
         return time(t.hour * 60 + t.minute)
@@ -189,14 +199,20 @@ object Rules {
     }
 
     /** Kept % = done ÷ due so far this week (pending excluded; skips/moves count as not kept). */
-    fun keptThisWeek(s: AppState, today: Long, taskId: String? = null): Pair<Int, Int> {
-        val ws = Clock.weekStart(today)
+    fun keptThisWeek(s: AppState, today: Long, taskId: String? = null): Pair<Int, Int> =
+        kept(s, Clock.weekStart(today), today, taskId)
+
+    /**
+     * Done ÷ due over the days [from]..[to] (inclusive), counted from answered records only.
+     * REST is excluded; DONE/LATE are kept; every other outcome counts as due but not kept.
+     */
+    fun kept(s: AppState, from: Long, to: Long, taskId: String? = null): Pair<Int, Int> {
         var done = 0; var due = 0
         s.records.forEach { (k, r) ->
             val p = k.split('|'); if (p.size != 3) return@forEach
             if (taskId != null && p[0] != taskId) return@forEach
             val d = p[1].toLongOrNull() ?: return@forEach
-            if (d !in ws..today) return@forEach
+            if (d !in from..to) return@forEach
             if (r.outcome == Outcome.REST) return@forEach
             due++
             if (r.outcome == Outcome.DONE || r.outcome == Outcome.LATE) done++
