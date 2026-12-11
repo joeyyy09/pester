@@ -1,0 +1,347 @@
+package com.harshith.nag.ui.screens
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.harshith.nag.data.AppState
+import com.harshith.nag.data.Profile
+import com.harshith.nag.data.Store
+import com.harshith.nag.engine.Alerts
+import com.harshith.nag.engine.Clock
+import com.harshith.nag.engine.Engine
+import com.harshith.nag.ui.Card
+import com.harshith.nag.ui.Nav
+import com.harshith.nag.ui.PrimaryButton
+import com.harshith.nag.ui.Screen
+import com.harshith.nag.ui.SectionLabel
+import com.harshith.nag.ui.TopBar
+import com.harshith.nag.ui.theme.C
+import com.harshith.nag.ui.theme.T
+
+private enum class TimeField { QUIET_START, QUIET_END, SWEEP }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
+    val ctx = LocalContext.current
+    val perms = remember(resumes, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
+    val ok = perms.count { it.granted }
+    var editing by remember { mutableStateOf<TimeField?>(null) }
+    val set = s.settings
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item { TopBar("Settings", onBack = { nav.back() }) }
+
+        item {
+            Card(onClick = { nav.go(Screen.Permissions) }, color = if (ok == perms.size) C.S1 else C.S2) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (ok == perms.size) Icons.Filled.Check else Icons.Filled.Warning, null,
+                        tint = C.Ember, modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Permissions health", style = T.body)
+                        Text("$ok of ${perms.size} OK" + if (ok < perms.size) " · nags may not take over" else "", style = T.small)
+                    }
+                    Icon(Icons.Filled.KeyboardArrowRight, null, tint = C.Muted)
+                }
+            }
+        }
+
+        item { SectionLabel("Escalation profiles · set per habit") }
+        Profile.entries.forEach { p ->
+            item {
+                val n = s.tasks.count { !it.archived && it.profile == p }
+                Card {
+                    Row {
+                        Text(p.label, style = T.body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
+                        Text("$n ${if (n == 1) "habit" else "habits"}", style = T.small)
+                    }
+                    Text(p.summary, style = T.small)
+                }
+            }
+        }
+
+        item { SectionLabel("Timing") }
+        item {
+            Card(padding = PaddingValues(0.dp)) {
+                SettingRow("Quiet hours start", Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
+                SettingRow("Quiet hours end", Clock.time(set.quietEnd)) { editing = TimeField.QUIET_END }
+                SettingRow("Evening sweep", Clock.time(set.sweepMinute)) { editing = TimeField.SWEEP }
+            }
+        }
+        item {
+            Stepper("", set.weeklySkips, 0..3, if (set.weeklySkips == 1) "skip per habit per week" else "skips per habit per week") { v ->
+                Engine.updateSettings(ctx) { it.copy(weeklySkips = v) }
+            }
+        }
+
+        item { SectionLabel("Try it") }
+        item {
+            PrimaryButton("Send a test nag in 10 s") {
+                Engine.scheduleTest(ctx, 10)
+                Toast.makeText(ctx, "Lock your phone — the test nag arrives in 10 seconds", Toast.LENGTH_LONG).show()
+            }
+        }
+        item { SectionLabel("Your data") }
+        item {
+            Card(padding = PaddingValues(0.dp)) {
+                SettingRow("Export backup", "Share JSON") {
+                    val send = Intent(Intent.ACTION_SEND).setType("application/json")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Nag backup")
+                        .putExtra(Intent.EXTRA_TEXT, Store.exportJson())
+                    ctx.startActivity(Intent.createChooser(send, "Save Nag backup"))
+                }
+            }
+        }
+        item {
+            Text(
+                "Nag runs nothing in the background. Each reminder is a single system alarm, so battery use between nags is effectively zero.",
+                style = T.small, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+
+    editing?.let { field ->
+        val initial = when (field) { TimeField.QUIET_START -> set.quietStart; TimeField.QUIET_END -> set.quietEnd; TimeField.SWEEP -> set.sweepMinute }
+        val st = rememberTimePickerState(initial / 60, initial % 60, false)
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            containerColor = C.S2,
+            confirmButton = {
+                TextButton(onClick = {
+                    val m = st.hour * 60 + st.minute
+                    Engine.updateSettings(ctx) {
+                        when (field) {
+                            TimeField.QUIET_START -> it.copy(quietStart = m)
+                            TimeField.QUIET_END -> it.copy(quietEnd = m)
+                            TimeField.SWEEP -> it.copy(sweepMinute = m)
+                        }
+                    }
+                    editing = null
+                }) { Text("OK", color = C.Ember) }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel", color = C.Muted) } },
+            text = {
+                TimePicker(
+                    state = st,
+                    colors = TimePickerDefaults.colors(
+                        clockDialColor = C.S1, selectorColor = C.Ember, timeSelectorSelectedContainerColor = C.Ember,
+                        timeSelectorSelectedContentColor = C.Bg, periodSelectorSelectedContainerColor = C.Ember,
+                        periodSelectorSelectedContentColor = C.Bg, clockDialSelectedContentColor = C.Bg,
+                    ),
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = T.body, modifier = Modifier.weight(1f))
+        Text(value, style = T.body.copy(color = C.Ember))
+    }
+}
+
+// ---------------- permissions ----------------
+
+data class PermRow(
+    val title: String,
+    val why: String,
+    val granted: Boolean,
+    val confirmedOnly: Boolean = false,
+    val action: (Context) -> Unit,
+)
+
+fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
+    val pkg = Uri.parse("package:${ctx.packageName}")
+    val am = ctx.getSystemService(AlarmManager::class.java)
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    val pm = ctx.getSystemService(PowerManager::class.java)
+    fun open(i: Intent): (Context) -> Unit = { c ->
+        runCatching { c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
+            c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+    val rows = mutableListOf<PermRow>()
+    rows += PermRow("Notifications", "Needed to show the takeover over your lock screen", Alerts.canNotify(ctx), action = { })
+    rows += PermRow(
+        "Exact alarms", "So nags fire on the minute, even in Doze", Engine.canExact(am),
+        action = if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)) else { _ -> },
+    )
+    rows += PermRow(
+        "Full-screen alerts", "Lets the nag wake the screen like a call",
+        if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true,
+        action = if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) else { _ -> },
+    )
+    rows += PermRow(
+        "Display over other apps", "Takes over even while you're using your phone",
+        Settings.canDrawOverlays(ctx), action = open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)),
+    )
+    rows += PermRow(
+        "Battery optimisation off", "Stops the system from delaying nags",
+        pm.isIgnoringBatteryOptimizations(ctx.packageName),
+        action = open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)),
+    )
+    rows += PermRow(
+        "Autostart", "Some phones (Xiaomi, Oppo, Vivo, OnePlus) block apps after reboot. Allow it in App info if yours does.",
+        autostartConfirmed, confirmedOnly = true,
+        action = open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)),
+    )
+    return rows
+}
+
+@Composable
+fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
+    val ctx = LocalContext.current
+    var bump by remember { mutableStateOf(0) }
+    val rows = remember(resumes, bump, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { bump++ }
+    val first = !s.settings.onboarded
+
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                if (first) {
+                    Spacer(Modifier.height(24.dp))
+                    Text("Let Nag nag you", style = T.h1)
+                    Text(
+                        "Six switches make the takeover work. It takes a minute, and you only do it once.",
+                        style = T.small.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                    )
+                } else TopBar("Permissions", onBack = { nav.back() })
+            }
+            rows.forEach { r ->
+                item {
+                    Card {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(r.title, style = T.body.copy(fontWeight = FontWeight.SemiBold))
+                                Text(r.why, style = T.small)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            if (r.granted) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.Check, null, tint = C.Ember, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (r.confirmedOnly) "Confirmed" else "Granted", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+                                }
+                            } else {
+                                Box(
+                                    Modifier.clip(CircleShape).background(C.Ember).clickable(role = Role.Button) {
+                                        if (r.title == "Notifications" && Build.VERSION.SDK_INT >= 33) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else r.action(ctx)
+                                    }.heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("Allow", style = T.button.copy(color = C.Bg, fontSize = 14.sp)) }
+                            }
+                        }
+                        if (r.confirmedOnly) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                if (r.granted) "Undo confirmation" else "I've checked this",
+                                style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                    Engine.updateSettings(ctx) { it.copy(autostartConfirmed = !r.granted) }
+                                }.padding(vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Statuses re-check every time you come back here. Autostart can't be detected by apps, so you confirm it yourself.",
+                    style = T.small, modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PrimaryButton("Send a test nag in 10 s") {
+                Engine.scheduleTest(ctx, 10)
+                Toast.makeText(ctx, "Lock your phone — the test nag arrives in 10 seconds", Toast.LENGTH_LONG).show()
+            }
+            if (first) {
+                Text(
+                    "Continue to Nag",
+                    style = T.button.copy(color = C.Muted),
+                    modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            Engine.updateSettings(ctx) { it.copy(onboarded = true) }
+                            nav.tab(Screen.Today)
+                        }.padding(12.dp),
+                )
+            }
+        }
+    }
+}

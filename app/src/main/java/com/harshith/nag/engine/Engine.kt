@@ -1,0 +1,334 @@
+package com.harshith.nag.engine
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.harshith.nag.data.AppState
+import com.harshith.nag.data.Extra
+import com.harshith.nag.data.Nag
+import com.harshith.nag.data.Occurrence
+import com.harshith.nag.data.Outcome
+import com.harshith.nag.data.Record
+import com.harshith.nag.data.RepeatKind
+import com.harshith.nag.data.Store
+import com.harshith.nag.data.Task
+import com.harshith.nag.data.TaskType
+import com.harshith.nag.data.occKey
+import com.harshith.nag.ui.MainActivity
+
+/** What the user chose on "Not today" (or in the evening sweep). */
+sealed class Choice {
+    data object Tomorrow : Choice()
+    data class Later(val minuteOfDay: Int) : Choice()
+    data object Skip : Choice()
+    data object Clear : Choice()
+    data object Rest : Choice()
+    data object Forgot : Choice()
+}
+
+/**
+ * The escalation engine. Nothing runs in the background: every change (an alarm firing,
+ * an answer, an edit) calls [tick], which advances the state machine, shows whatever is
+ * due, and arms ONE exact alarm for the next thing that needs to happen.
+ */
+object Engine {
+    private const val MIN = 60_000L
+    private const val TOO_LATE_TO_NAG = 2 * 60 * MIN
+
+    private data class Effects(var showTakeover: Boolean = false, var showSweep: Boolean = false)
+
+    fun tick(ctx: Context, now: Long = System.currentTimeMillis()) {
+        val fx = Effects()
+        val s = Store.update { advance(it, now, fx) }
+        Alerts.render(ctx, s, fx.showTakeover, fx.showSweep)
+        schedule(ctx, s, now)
+    }
+
+    private fun advance(input: AppState, now: Long, fx: Effects): AppState {
+        var s = input
+        val today = Clock.today(now)
+        val minute = Clock.minuteNow(now)
+        val set = s.settings
+
+        // 1. Close out past days: anything unanswered is missed (X-a-week days stay neutral).
+        if (s.closedThroughDay == Long.MIN_VALUE) {
+            s = s.copy(closedThroughDay = today - 1)
+        } else if (s.closedThroughDay < today - 1) {
+            val recs = s.records.toMutableMap()
+            val from = maxOf(s.closedThroughDay + 1, today - 14)
+            for (d in from until today) {
+                for (o in Rules.occurrences(s, d)) {
+                    if (recs[o.key] != null) continue
+                    if (Clock.at(d, o.minuteOfDay) < o.task.createdAt) continue
+                    if (o.task.repeat == RepeatKind.X_PER_WEEK && o.task.type == TaskType.HABIT && !o.isExtra) continue
+                    recs[o.key] = Record(Outcome.MISSED, null, now)
+                }
+            }
+            s = s.copy(records = recs, closedThroughDay = today - 1)
+        }
+        // Drop stale live state.
+        s = s.copy(
+            nags = s.nags.filterValues { it.day >= today },
+            extras = s.extras.filter { it.day >= today },
+            started = s.started.filter { (it.split('|').getOrNull(1)?.toLongOrNull() ?: 0) >= today - 1 }.toSet(),
+        )
+
+        // 2. Start nags for occurrences whose time has come.
+        val nags = s.nags.toMutableMap()
+        val started = s.started.toMutableSet()
+        for (o in Rules.occurrences(s, today)) {
+            if (o.minuteOfDay > minute || o.key in started || s.records[o.key] != null) continue
+            started += o.key
+            val at = Clock.at(today, o.minuteOfDay)
+            if (at < o.task.createdAt && !o.isExtra) continue // created after its time today
+            val quiet = now - at > TOO_LATE_TO_NAG || Clock.inQuiet(o.minuteOfDay, set.quietStart, set.quietEnd)
+            nags[o.key] = Nag(
+                key = o.key, taskId = o.task.id, day = today, minuteOfDay = o.minuteOfDay, scheduledAt = at,
+                nextLevel = o.task.profile.startLevel, nextAt = at, quiet = quiet,
+            )
+        }
+
+        // 3. Quiet hours: nothing is shown; anything still open is missed at midnight.
+        val inQuiet = Clock.inQuiet(minute, set.quietStart, set.quietEnd)
+        var wentQuiet = false
+        if (inQuiet) {
+            for ((k, n) in nags.toMap()) if (!n.quiet) nags[k] = n.copy(quiet = true, showing = false)
+        } else {
+            // 4. Escalate everything that is due.
+            for ((k, n) in nags.toMap()) {
+                if (n.quiet || n.nextAt > now) continue
+                val task = s.tasks.firstOrNull { it.id == n.taskId }
+                if (task == null) { nags.remove(k); continue }
+                val p = task.profile
+                if (n.nextLevel >= p.maxLevel && n.topShows >= p.maxTopShows) {
+                    nags[k] = n.copy(quiet = true, showing = false)
+                    wentQuiet = true
+                    continue
+                }
+                val level = n.nextLevel
+                val atTop = level >= p.maxLevel
+                nags[k] = n.copy(
+                    level = level,
+                    topShows = if (atTop) n.topShows + 1 else n.topShows,
+                    nextLevel = minOf(level + 1, p.maxLevel),
+                    nextAt = now + (if (atTop) p.topIntervalMin else p.ignoreMin) * MIN,
+                    showing = true,
+                )
+                fx.showTakeover = true
+            }
+
+            // 5. Evening sweep: lists only nags that already went quiet. Relentless ones stop here.
+            var sweepDay = s.sweepShownDay
+            if (minute >= set.sweepMinute && sweepDay != today) {
+                for ((k, n) in nags.toMap()) {
+                    val t = s.tasks.firstOrNull { it.id == n.taskId }
+                    if (!n.quiet && t?.profile == com.harshith.nag.data.Profile.RELENTLESS) {
+                        nags[k] = n.copy(quiet = true, showing = false)
+                    }
+                }
+                sweepDay = today
+                if (Rules.sweepItems(s.copy(nags = nags)).isNotEmpty()) fx.showSweep = true
+            } else if (wentQuiet && sweepDay == today && Rules.sweepItems(s.copy(nags = nags)).isNotEmpty()) {
+                fx.showSweep = true // late sweep card
+            }
+            s = s.copy(sweepShownDay = sweepDay)
+        }
+        return s.copy(nags = nags, started = started)
+    }
+
+    // ---------------- alarms ----------------
+
+    private fun schedule(ctx: Context, s: AppState, now: Long) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val today = Clock.today(now)
+
+        var next = Long.MAX_VALUE
+        s.nags.values.filter { !it.quiet }.forEach { next = minOf(next, it.nextAt) }
+        for (d in today..today + 8) {
+            val first = Rules.occurrences(s, d).firstOrNull {
+                it.key !in s.started && s.records[it.key] == null && Clock.at(d, it.minuteOfDay) > now
+            }
+            if (first != null) { next = minOf(next, Clock.at(d, first.minuteOfDay)); break }
+        }
+        val sweepToday = Clock.at(today, s.settings.sweepMinute)
+        next = minOf(next, if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, s.settings.sweepMinute))
+        next = maxOf(next, now + 1_000)
+
+        val op = pending(ctx, AlarmReceiver.ACTION_TICK, 1)
+        val show = PendingIntent.getActivity(
+            ctx, 2, Intent(ctx, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (canExact(am)) {
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(next, show), op)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
+        }
+
+        // Housekeeping just after midnight (closes the day). Doesn't need to be exact.
+        val midnight = Clock.at(today + 1, 0) + 30_000
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, midnight, pending(ctx, AlarmReceiver.ACTION_MIDNIGHT, 3))
+    }
+
+    fun canExact(am: AlarmManager): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+
+    private fun pending(ctx: Context, action: String, code: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, code, Intent(ctx, AlarmReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** Fires a demo takeover in [seconds] so the user can lock the phone and see it. */
+    fun scheduleTest(ctx: Context, seconds: Int = 10) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val at = System.currentTimeMillis() + seconds * 1000L
+        val op = pending(ctx, AlarmReceiver.ACTION_TEST, 4)
+        if (canExact(am)) {
+            val show = PendingIntent.getActivity(
+                ctx, 5, Intent(ctx, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), op)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, op)
+        }
+    }
+
+    // ---------------- answers ----------------
+
+    fun done(ctx: Context, key: String) {
+        val now = System.currentTimeMillis()
+        Store.update { s ->
+            val n = s.nags[key]
+            val late = n != null && (n.level > 1 || n.snoozesUsed > 0 || n.quiet)
+            s.copy(
+                records = s.records + (key to Record(if (late) Outcome.LATE else Outcome.DONE, null, now)),
+                nags = s.nags - key,
+                started = s.started + key,
+            )
+        }
+        tick(ctx)
+    }
+
+    fun canSnooze(s: AppState, n: Nag): Boolean {
+        val p = s.tasks.firstOrNull { it.id == n.taskId }?.profile ?: return false
+        return n.level < p.maxLevel && n.snoozesUsed < p.ladder.size
+    }
+
+    fun snoozeMinutes(s: AppState, n: Nag): Int? {
+        val p = s.tasks.firstOrNull { it.id == n.taskId }?.profile ?: return null
+        return p.ladder.getOrNull(n.snoozesUsed)
+    }
+
+    fun snooze(ctx: Context, key: String) {
+        val now = System.currentTimeMillis()
+        Store.update { s ->
+            val n = s.nags[key] ?: return@update s
+            val mins = snoozeMinutes(s, n) ?: return@update s
+            if (!canSnooze(s, n)) return@update s
+            s.copy(nags = s.nags + (key to n.copy(nextAt = now + mins * MIN, snoozesUsed = n.snoozesUsed + 1, showing = false)))
+        }
+        tick(ctx)
+    }
+
+    /** Back / minimise: counts as ignoring — the nag returns at its next comeback time. */
+    fun minimise(ctx: Context) {
+        Store.update { s -> s.copy(nags = s.nags.mapValues { (_, n) -> n.copy(showing = false) }) }
+        tick(ctx)
+    }
+
+    /** Opened from the "unanswered" notification: bring open nags back on screen now. */
+    fun bringBack() {
+        Store.update { s ->
+            s.copy(nags = s.nags.mapValues { (_, n) ->
+                if (!n.quiet && s.records[n.key] == null) n.copy(showing = true, level = maxOf(n.level, 1)) else n
+            })
+        }
+    }
+
+    fun notToday(ctx: Context, key: String, choice: Choice, reason: String?) {
+        val now = System.currentTimeMillis()
+        Store.update { s ->
+            val parts = key.split('|')
+            val taskId = parts[0]
+            val day = parts[1].toLong()
+            val minute = parts[2].toInt()
+            val rec: Outcome
+            var extras = s.extras
+            when (choice) {
+                Choice.Tomorrow -> { rec = Outcome.MOVED; extras = extras + Extra(taskId, day + 1, minute) }
+                is Choice.Later -> { rec = Outcome.MOVED; extras = extras + Extra(taskId, day, choice.minuteOfDay) }
+                Choice.Skip -> {
+                    if (Rules.skipsLeft(s, taskId, day) <= 0) return@update s
+                    rec = Outcome.SKIPPED
+                }
+                Choice.Clear -> rec = Outcome.CLEARED
+                Choice.Rest -> rec = Outcome.REST
+                Choice.Forgot -> rec = Outcome.MISSED
+            }
+            val why = if (choice == Choice.Forgot) "Forgot" else reason
+            s.copy(
+                records = s.records + (key to Record(rec, why, now)),
+                nags = s.nags - key,
+                started = s.started + key,
+                extras = extras.distinct(),
+            )
+        }
+        tick(ctx)
+    }
+
+    /** Tick-off from the Today list (before or after its nag). */
+    fun markDone(ctx: Context, o: Occurrence) = done(ctx, o.key)
+
+    fun undo(ctx: Context, key: String) {
+        Store.update { s -> s.copy(records = s.records - key, started = s.started + key) }
+        tick(ctx)
+    }
+
+    // ---------------- tasks ----------------
+
+    fun save(ctx: Context, t: Task) {
+        Store.update { s ->
+            val exists = s.tasks.any { it.id == t.id }
+            val today = Clock.today()
+            // Editing keeps history and the streak; today's live nag is reset if the time changed.
+            val nags = if (exists) s.nags.filterValues { it.taskId != t.id || it.minuteOfDay == t.minuteOfDay } else s.nags
+            val started = if (exists) s.started.filter {
+                !it.startsWith("${t.id}|$today|") || it == occKey(t.id, today, t.minuteOfDay)
+            }.toSet() else s.started
+            s.copy(tasks = if (exists) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t, nags = nags, started = started)
+        }
+        tick(ctx)
+    }
+
+    fun archive(ctx: Context, id: String, archived: Boolean) {
+        Store.update { s ->
+            s.copy(
+                tasks = s.tasks.map { if (it.id == id) it.copy(archived = archived) else it },
+                nags = if (archived) s.nags.filterValues { it.taskId != id } else s.nags,
+            )
+        }
+        tick(ctx)
+    }
+
+    fun delete(ctx: Context, id: String) {
+        Store.update { s ->
+            s.copy(
+                tasks = s.tasks.filter { it.id != id },
+                records = s.records.filterKeys { !it.startsWith("$id|") },
+                nags = s.nags.filterValues { it.taskId != id },
+                extras = s.extras.filter { it.taskId != id },
+                started = s.started.filter { !it.startsWith("$id|") }.toSet(),
+            )
+        }
+        tick(ctx)
+    }
+
+    fun updateSettings(ctx: Context, block: (com.harshith.nag.data.Settings) -> com.harshith.nag.data.Settings) {
+        Store.update { it.copy(settings = block(it.settings)) }
+        tick(ctx)
+    }
+}
