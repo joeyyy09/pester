@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No periodic updates: the widget is refreshed by the engine on every tick (alarms, answers, edits, midnight). -->
+<!-- No periodic updates: the engine refreshes every widget on each tick (alarms, answers, edits, midnight). -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="180dp"
-    android:minHeight="110dp"
-    android:targetCellWidth="3"
-    android:targetCellHeight="2"
-    android:minResizeWidth="110dp"
-    android:minResizeHeight="70dp"
+    android:minHeight="180dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:minResizeWidth="160dp"
+    android:minResizeHeight="110dp"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0"
     android:initialLayout="@layout/widget_today"
-    android:previewLayout="@layout/widget_today"
+    android:previewLayout="@layout/widget_today_preview"
     android:previewImage="@drawable/widget_preview"
     android:description="@string/widget_desc"
     android:widgetCategory="home_screen" />

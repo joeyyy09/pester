@@ -68,7 +68,7 @@ object Engine {
                 )
             }
         }
-        runCatching { NagWidget.update(ctx, s) }
+        runCatching { Widgets.updateAll(ctx, s) }
     }
 
     private fun advance(input: AppState, now: Long, fx: Effects): AppState {

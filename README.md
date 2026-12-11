@@ -81,8 +81,14 @@ Every push to `main` builds a new APK and publishes it as the latest release aut
 - A **15-week heatmap** for each habit. Tap a past day to correct it if you forgot to mark it.
 - **Patterns** shows whether you usually do a habit early, on time or late. **Why you skip** shows your most common reasons.
 
-### 🧱 Home-screen widget
-- Shows today's progress and what's still open, with a dot on anything that's currently nagging. It adds no battery use because it only refreshes when the app changes something.
+### 🧱 Home-screen widgets
+
+<p align="center"><img src="docs/screenshots/widgets.png" width="90%" alt="Today, Streak and Up next widgets" /></p>
+
+- **Today** (4×3, resizable): today's progress and a scrolling list. Tap a row to tick it off, tap again to undo. Anything nagging right now is highlighted at the top.
+- **Up next** (2×2): a bold ember card with the next thing Pester will nag you about and its streak.
+- **Streak** (2×2): your perfect days, this week as dots, and how much you've kept.
+- None of them refresh on a timer. They only update when the app changes something, so they add no battery use.
 
 ### 🛡️ Reliable by design
 - **Battery use is close to zero.** There's no background service and no periodic job. Pester sets one exact alarm for the next thing that needs to happen, and that's it.
