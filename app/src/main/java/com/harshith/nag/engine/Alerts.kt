@@ -112,6 +112,10 @@ object Alerts {
                 .setContentIntent(p)
                 .setFullScreenIntent(p, true)
                 .build()
+            // An update to a notification that is already posted does not launch its
+            // full-screen intent again, so each escalation (screen off, phone locked) would
+            // stay silent. Re-post it so every comeback really takes over.
+            nm.cancel(id)
             nm.notify(id, n)
         }
         // With "Display over other apps", we may start the takeover directly even while

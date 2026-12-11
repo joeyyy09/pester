@@ -168,6 +168,7 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
                                 val nextOcc = Rules.occurrences(s, today).firstOrNull {
                                     it.key != n.key && s.records[it.key] == null && Clock.at(today, it.minuteOfDay) > System.currentTimeMillis()
                                 }
+                                Sounder.stop()
                                 Engine.done(ctx, n.key)
                                 celebrate = Celebration(
                                     t.title, before,
@@ -451,11 +452,13 @@ fun HoldRing(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            // `size` alone would resolve to HoldRing's `size: Dp` parameter, not DrawScope.size.
+            val area = this.size
             val stroke = 10.dp.toPx()
-            if (hardShadow) drawCircle(Color(0xFF0B0B0C), radius = size.minDimension / 2, center = center + Offset(6.dp.toPx(), 6.dp.toPx()))
-            drawCircle(fill, radius = size.minDimension / 2)
+            if (hardShadow) drawCircle(Color(0xFF0B0B0C), radius = area.minDimension / 2, center = center + Offset(6.dp.toPx(), 6.dp.toPx()))
+            drawCircle(fill, radius = area.minDimension / 2)
             val inset = stroke / 2 + 4.dp.toPx()
-            val arcSize = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+            val arcSize = androidx.compose.ui.geometry.Size(area.width - inset * 2, area.height - inset * 2)
             val tl = Offset(inset, inset)
             drawArc(track, 0f, 360f, false, tl, arcSize, style = Stroke(stroke))
             if (prog.value > 0f) drawArc(progress, -90f, 360f * prog.value, false, tl, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
@@ -686,9 +689,9 @@ private fun SweepScreen(s: AppState, onClose: () -> Unit) {
             com.harshith.nag.ui.Bar(answered / total.toFloat())
         }
         Spacer(Modifier.height(8.dp))
-        val n = items.firstOrNull() ?: return@Column
-        val t = s.tasks.firstOrNull { it.id == n.taskId } ?: return@Column
-        AnimatedContent(n.key, label = "sweepCard", transitionSpec = {
+        val n = items.firstOrNull()
+        val t = n?.let { nn -> s.tasks.firstOrNull { it.id == nn.taskId } }
+        if (n != null && t != null) AnimatedContent(n.key, label = "sweepCard", transitionSpec = {
             (slideInVertically(tween(300)) { it / 3 } + fadeIn(tween(300))).togetherWith(fadeOut(tween(150)))
         }) { _ ->
             val left = Rules.skipsLeft(s, t.id, n.day)

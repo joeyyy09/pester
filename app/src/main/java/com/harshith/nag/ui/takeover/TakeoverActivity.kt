@@ -57,7 +57,9 @@ class TakeoverActivity : ComponentActivity() {
         val m = i?.getStringExtra(EXTRA_MODE) ?: MODE_NAG
         if (m == MODE_NAG_ALL) Engine.bringBack()
         // A nag arriving while the sweep is open takes priority; the sweep comes back after.
-        mode = if (m == MODE_NAG_ALL) MODE_NAG else m
+        // (TakeoverRoot always shows showing nags first, so keeping MODE_SWEEP is enough.)
+        val next = if (m == MODE_NAG_ALL) MODE_NAG else m
+        mode = if (next == MODE_NAG && mode == MODE_SWEEP) MODE_SWEEP else next
     }
 
     private fun finishTakeover() {
@@ -88,6 +90,7 @@ object Sounder {
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var playingLevel = 0
+    private var generation = 0
 
     fun play(ctx: Context, level: Int, isFinal: Boolean) {
         val lvl = if (isFinal) 4 else level
@@ -101,6 +104,10 @@ object Sounder {
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         } ?: return
         val vol = when (lvl) { 1 -> 0.35f; 2 -> 0.55f; 3 -> 0.8f; else -> 1f }
+        // Stop after a minute no matter what started (sound, vibration or both). L4's vibration
+        // repeats forever on its own, so this must not depend on the player having started.
+        val gen = ++generation
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (generation == gen) stop() }, 60_000)
         player = runCatching {
             MediaPlayer().apply {
                 setAudioAttributes(
@@ -116,9 +123,6 @@ object Sounder {
                 start()
             }
         }.getOrNull()
-        player?.let { p ->
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (player === p) stop() }, 60_000)
-        }
         if (lvl >= 2) {
             val v = app.getSystemService(Vibrator::class.java)
             vibrator = v

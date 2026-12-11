@@ -203,7 +203,10 @@ object Engine {
         val now = System.currentTimeMillis()
         Store.update { s ->
             val n = s.nags[key]
-            val late = n != null && (n.level > 1 || n.snoozesUsed > 0 || n.quiet)
+            // "Late" = answered after its first showing. Relentless starts at L2, so compare
+            // against the profile's start level, not 1.
+            val startLevel = n?.let { nn -> s.tasks.firstOrNull { it.id == nn.taskId }?.profile?.startLevel } ?: 1
+            val late = n != null && (n.level > startLevel || n.snoozesUsed > 0 || n.quiet)
             s.copy(
                 records = s.records + (key to Record(if (late) Outcome.LATE else Outcome.DONE, null, now)),
                 nags = s.nags - key,
@@ -292,14 +295,32 @@ object Engine {
 
     fun save(ctx: Context, t: Task) {
         Store.update { s ->
-            val exists = s.tasks.any { it.id == t.id }
+            val old = s.tasks.firstOrNull { it.id == t.id }
             val today = Clock.today()
             // Editing keeps history and the streak; today's live nag is reset if the time changed.
-            val nags = if (exists) s.nags.filterValues { it.taskId != t.id || it.minuteOfDay == t.minuteOfDay } else s.nags
-            val started = if (exists) s.started.filter {
-                !it.startsWith("${t.id}|$today|") || it == occKey(t.id, today, t.minuteOfDay)
-            }.toSet() else s.started
-            s.copy(tasks = if (exists) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t, nags = nags, started = started)
+            // Only today's regular occurrence moves — "Later today" extras keep their own nags.
+            var nags = s.nags
+            var started = s.started
+            var records = s.records
+            if (old != null && old.minuteOfDay != t.minuteOfDay) {
+                val oldKey = occKey(t.id, today, old.minuteOfDay)
+                val newKey = occKey(t.id, today, t.minuteOfDay)
+                val isExtraAtOld = s.extras.any { it.taskId == t.id && it.day == today && it.minuteOfDay == old.minuteOfDay }
+                if (!isExtraAtOld) {
+                    nags = nags - oldKey
+                    started = started - oldKey
+                    // Already answered today: carry the answer over so the new time doesn't nag again.
+                    val rec = records[oldKey]
+                    if (rec != null && records[newKey] == null) {
+                        records = records - oldKey + (newKey to rec)
+                        started = started + newKey
+                    }
+                }
+            }
+            s.copy(
+                tasks = if (old != null) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t,
+                nags = nags, started = started, records = records,
+            )
         }
         tick(ctx)
     }
