@@ -70,10 +70,12 @@ internal fun NotTodaySheet(
 ) {
     val minuteNow = Clock.minuteNow(now)
     val isX = t.type == TaskType.HABIT && t.repeat == RepeatKind.X_PER_WEEK
-    val laterChips = remember(key, minuteNow / 15) {
-        listOf(minuteNow + 60 to "+1h", minuteNow + 120 to "+2h", 20 * 60 to "Tonight · ${Clock.time(20 * 60)}")
+    // Answered ahead of time, "later" means later than the occurrence itself, not than now.
+    val base = maxOf(minuteNow, minuteOfDay)
+    val laterChips = remember(key, minuteOfDay, minuteNow / 15) {
+        listOf(base + 60 to "+1h", base + 120 to "+2h", 20 * 60 to "Tonight · ${Clock.time(20 * 60)}")
             .map { (m, l) -> (((m + 4) / 5) * 5) to l }
-            .filter { (m, _) -> m > minuteNow + 10 && m < 24 * 60 && !Clock.inQuiet(m, s.settings.quietStart, s.settings.quietEnd) }
+            .filter { (m, _) -> m > base + 10 && m < 24 * 60 && !Clock.inQuiet(m, s.settings.quietStart, s.settings.quietEnd) }
             .distinctBy { it.first }
     }
     val options = buildList {

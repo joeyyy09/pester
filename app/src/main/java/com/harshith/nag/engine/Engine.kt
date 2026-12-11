@@ -96,6 +96,10 @@ object Engine {
             extras = s.extras.filter { it.day >= today },
             started = s.started.filter { (it.split('|').getOrNull(1)?.toLongOrNull() ?: 0) >= today - 1 }.toSet(),
         )
+        // Drop live nags whose occurrence no longer exists today (an X-a-week target met by a
+        // correction, a one-off moved to another day, ...). Answered ones are left alone.
+        val valid = Rules.occurrences(s, today).map { it.key }.toSet()
+        s = s.copy(nags = s.nags.filter { (k, _) -> k in valid || s.records[k] != null })
 
         // 2. Start nags for occurrences whose time has come.
         val nags = s.nags.toMutableMap()
@@ -421,12 +425,23 @@ object Engine {
                 if (!isExtraAtOld) {
                     nags = nags - oldKey
                     started = started - oldKey
-                    // Already answered today: carry the answer over so the new time doesn't nag again.
+                    // A habit already answered today: carry the answer over so the new time doesn't
+                    // nag again. A one-off keeps its answer at the old time as history; the new time
+                    // is a fresh reminder that step 2 of advance() starts at its time.
                     val rec = records[oldKey]
-                    if (rec != null && records[newKey] == null) {
+                    if (t.type == TaskType.HABIT && rec != null && records[newKey] == null) {
                         records = records - oldKey + (newKey to rec)
                         started = started + newKey
                     }
+                }
+            }
+            // A one-off moved off today: today's live nag goes (its answer, if any, stays as history).
+            if (old != null && t.type == TaskType.ONE_OFF && old.startDay != t.startDay && old.startDay == today) {
+                val oldKey = occKey(t.id, today, old.minuteOfDay)
+                val isExtraAtOld = s.extras.any { it.taskId == t.id && it.day == today && it.minuteOfDay == old.minuteOfDay }
+                if (!isExtraAtOld) {
+                    nags = nags - oldKey
+                    started = started - oldKey
                 }
             }
             if (old != null) {
