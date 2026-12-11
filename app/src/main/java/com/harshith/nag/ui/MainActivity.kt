@@ -19,15 +19,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -104,6 +110,13 @@ class Nav(start: Screen) {
         stack.removeAt(stack.lastIndex)
         true
     } else false
+
+    /** Drops every screen showing the deleted task and returns to whatever was underneath. */
+    fun popAfterDelete(id: String) {
+        lastOp = NavOp.POP
+        stack.removeAll { it == Screen.Detail(id) || (it is Screen.Edit && (it.id == id || it.copyOf == id)) }
+        if (stack.isEmpty()) stack.add(Screen.Today)
+    }
 
     /** Rebuilds a saved stack (never empty: [screens] must have at least one entry). */
     constructor(screens: List<Screen>) : this(screens.first()) {
@@ -188,7 +201,8 @@ private fun App(resumes: Int) {
             targetState = cur,
             transitionSpec = { screenTransition(nav.lastOp, dir) },
             label = "screen",
-            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+            modifier = Modifier.fillMaxSize().statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         ) { screen ->
             when (screen) {
                 Screen.Today -> TodayScreen(s, now, nav)
@@ -207,7 +221,7 @@ private fun App(resumes: Int) {
                     containerColor = C.Ember,
                     contentColor = C.Bg,
                     shape = CircleShape,
-                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 20.dp, bottom = 96.dp).size(60.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().windowInsetsPadding(cutoutH).padding(end = 20.dp, bottom = 96.dp).size(60.dp),
                 ) { Icon(Icons.Filled.Add, contentDescription = "Add task") }
             }
             BottomBar(cur, nav, Modifier.align(Alignment.BottomCenter))
@@ -228,6 +242,10 @@ private fun App(resumes: Int) {
     }
 }
 
+/** Horizontal display-cutout inset for views that already pad for navigation bars (avoids double-counting). */
+private val cutoutH: WindowInsets
+    @Composable get() = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+
 /** Tabs cross-fade; pushes slide in from the end, pops slide back from the start (mirrored in RTL). */
 private fun screenTransition(op: NavOp, dir: Int): ContentTransform = when (op) {
     NavOp.TAB -> fadeIn(tween(220)) togetherWith fadeOut(tween(160))
@@ -246,7 +264,7 @@ private fun BottomBar(cur: Screen, nav: Nav, modifier: Modifier) {
     Column(modifier.fillMaxWidth().background(C.Bg)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(C.S3))
         Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 72.dp).selectableGroup(),
+            Modifier.fillMaxWidth().navigationBarsPadding().windowInsetsPadding(cutoutH).heightIn(min = 72.dp).selectableGroup(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {

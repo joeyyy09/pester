@@ -313,8 +313,13 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                     Text(if (minute < 0) "Pick a time" else Clock.time(minute), style = T.h3.copy(color = if (minute < 0) C.Muted else C.Ember))
                 }
                 AnimatedVisibility(inQuiet) {
+                    val qs = s.settings.quietStart
+                    val qe = s.settings.quietEnd
+                    // Quiet hours that wrap past midnight swallow the rest of the day: the nag can't start before it's missed.
+                    val lost = qs > qe && minute >= qs
                     Text(
-                        "Inside quiet hours (${Clock.time(s.settings.quietStart)}–${Clock.time(s.settings.quietEnd)}) — this won't nag you. Pick another time or edit quiet hours.",
+                        if (lost) "Inside quiet hours that run past midnight. It won't nag and will count as missed. Pick another time or edit quiet hours."
+                        else "Inside quiet hours (${Clock.time(qs)}–${Clock.time(qe)}). It waits until ${Clock.time(qe)} to nag.",
                         style = T.small.copy(color = C.Ember),
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -589,7 +594,13 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; Engine.delete(ctx, existing.id); nav.tab(Screen.Habits) }) {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    val title = existing.title
+                    Engine.delete(ctx, existing.id)
+                    nav.popAfterDelete(existing.id)
+                    Toast.makeText(ctx, "Deleted · $title", Toast.LENGTH_SHORT).show()
+                }) {
                     Text("Delete forever", color = C.Red)
                 }
             },
