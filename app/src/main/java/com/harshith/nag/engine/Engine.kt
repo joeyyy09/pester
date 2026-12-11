@@ -77,6 +77,12 @@ object Engine {
         val minute = Clock.minuteNow(now)
         val set = s.settings
 
+        // 0. The clock jumped forward and came back (wrong network time, a manual change): days
+        // that were closed "in the future" would block today forever. Undo what that jump did.
+        if (s.closedThroughDay != Long.MIN_VALUE && s.closedThroughDay > today) {
+            s = recoverFromClockJump(s, now, today)
+        }
+
         // 1. Close out past days: anything unanswered is missed (X-a-week days stay neutral).
         if (s.closedThroughDay == Long.MIN_VALUE) {
             s = s.copy(closedThroughDay = today - 1)
@@ -182,6 +188,33 @@ object Engine {
             s = s.copy(sweepShownDay = sweepDay)
         }
         return s.copy(nags = nags, started = started)
+    }
+
+    /**
+     * Rolls back the effects of a clock that ran ahead: auto-missed records stamped in the
+     * future, live nags and "started" marks for days that haven't happened, and tasks created
+     * "in the future". Real answers (and anything with a reason) are kept. Skipped when today is
+     * before every task's creation day — then the clock is more likely wrong now than before.
+     */
+    private fun recoverFromClockJump(s: AppState, now: Long, today: Long): AppState {
+        val earliest = s.tasks.minOfOrNull { Clock.today(it.createdAt) }
+        if (earliest != null && today < earliest) return s
+        val keyDay = { k: String -> k.split('|').getOrNull(1)?.toLongOrNull() }
+        val records = s.records.filter { (k, r) ->
+            val day = keyDay(k) ?: return@filter true
+            !(r.outcome == Outcome.MISSED && r.reason == null && r.at > now && day >= today)
+        }
+        val started = s.started.filter { k ->
+            val day = keyDay(k) ?: return@filter true
+            day <= today || records[k] != null
+        }.toSet()
+        return s.copy(
+            records = records,
+            nags = s.nags.filterValues { it.day <= today },
+            started = started,
+            tasks = s.tasks.map { if (it.createdAt > now + MIN) it.copy(createdAt = now) else it },
+            closedThroughDay = today - 1,
+        )
     }
 
     // ---------------- alarms ----------------

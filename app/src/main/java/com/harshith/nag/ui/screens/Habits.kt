@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -218,7 +221,16 @@ private fun HabitRow(s: AppState, t: Task, today: Long, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(t.title, style = T.body.copy(color = if (t.archived) C.Muted else C.Text))
-                Text("${Clock.time(t.minuteOfDay)} · ${Rules.repeatLabel(t)} · ${t.profile.label}", style = T.small)
+                val meta = "${Clock.time(t.minuteOfDay)} · ${Rules.repeatLabel(t)} · ${t.profile.label}"
+                val quiet = !t.archived && Clock.inQuiet(t.minuteOfDay, s.settings.quietStart, s.settings.quietEnd)
+                Text(
+                    buildAnnotatedString {
+                        append(meta)
+                        // Its nags would be paused until quiet hours end: say so where it's set.
+                        if (quiet) withStyle(SpanStyle(color = C.Ember)) { append(" · in quiet hours") }
+                    },
+                    style = T.small,
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Flame(16.dp, if (streak > 0) C.Ember else C.Muted)
@@ -426,7 +438,10 @@ fun DetailScreen(s: AppState, now: Long, id: String, nav: Nav) {
     val today = Clock.today(now)
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 48.dp),
+        contentPadding = PaddingValues(
+            start = 20.dp, end = 20.dp, top = 4.dp,
+            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 48.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
