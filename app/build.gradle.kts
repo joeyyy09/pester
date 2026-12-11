@@ -16,11 +16,25 @@ android {
         versionName = "2.0"
     }
 
+    // Release builds are signed with one permanent key so every new APK installs as an update.
+    // CI reads it from repo secrets (see .github/workflows/build.yml). Without them (a fork, or a
+    // local build) the debug key is used: still installable, but not as an update to the official APK.
+    val releaseKeystore = System.getenv("PESTER_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("PESTER_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PESTER_KEY_ALIAS") ?: "pester"
+                keyPassword = System.getenv("PESTER_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so the APK can be sideloaded straight away.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
     compileOptions {

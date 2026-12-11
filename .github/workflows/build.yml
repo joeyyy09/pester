@@ -20,7 +20,20 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+      - name: Load release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.PESTER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pester-release.jks"
+            echo "PESTER_KEYSTORE=$RUNNER_TEMP/pester-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No PESTER_KEYSTORE_B64 secret: signing with a throwaway debug key (APKs won't install as updates)"
+          fi
       - name: Build release APK
+        env:
+          PESTER_KEYSTORE_PASSWORD: ${{ secrets.PESTER_KEYSTORE_PASSWORD }}
+          PESTER_KEY_ALIAS: ${{ secrets.PESTER_KEY_ALIAS }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace
