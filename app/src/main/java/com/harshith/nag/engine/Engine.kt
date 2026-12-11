@@ -289,7 +289,7 @@ object Engine {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-    /** Fires a demo takeover in [seconds] so the user can lock the phone and see it. */
+    /** Fires a demo takeover in [seconds] so the user can see what a nag looks like. */
     fun scheduleTest(ctx: Context, seconds: Int = 10) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val at = System.currentTimeMillis() + seconds * 1000L

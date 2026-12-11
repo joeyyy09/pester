@@ -365,7 +365,13 @@ private fun quietOverlapMessage(hit: List<Task>): String? {
 }
 
 private fun testNagMessage(ctx: Context): String {
-    val base = "Lock your phone — the test nag arrives in 10 seconds"
+    // With "Display over other apps" the takeover opens over whatever is on screen. Without it,
+    // Android only shows a full-screen takeover on the lock screen (in use, it's just a banner).
+    val base = if (android.provider.Settings.canDrawOverlays(ctx)) {
+        "Test nag in 10 seconds — it takes over whatever is on screen, so stay here or lock your phone"
+    } else {
+        "Lock your phone — the test nag arrives in 10 seconds. Without \"Display over other apps\", it can only take over the lock screen"
+    }
     return if (Sounder.isSilenced(ctx)) "$base. Your phone is silenced, so it will be silent too." else base
 }
 
