@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +73,7 @@ sealed class Screen {
     data object Habits : Screen()
     data object Stats : Screen()
     data class Detail(val id: String) : Screen()
-    data class Edit(val id: String?) : Screen()
+    data class Edit(val id: String?, val copyOf: String? = null) : Screen()
     data object Settings : Screen()
     data object Permissions : Screen()
 }
@@ -82,6 +84,46 @@ class Nav(start: Screen) {
     fun go(s: Screen) { stack.add(s) }
     fun tab(s: Screen) { stack.clear(); stack.add(s) }
     fun back(): Boolean = if (stack.size > 1) { stack.removeAt(stack.lastIndex); true } else false
+
+    /** Rebuilds a saved stack (never empty: [screens] must have at least one entry). */
+    constructor(screens: List<Screen>) : this(screens.first()) {
+        stack.addAll(screens.drop(1))
+    }
+
+    companion object {
+        private fun encode(s: Screen): String = when (s) {
+            Screen.Today -> "today"
+            Screen.Habits -> "habits"
+            Screen.Stats -> "stats"
+            Screen.Settings -> "settings"
+            Screen.Permissions -> "perms"
+            is Screen.Detail -> "detail:${s.id}"
+            is Screen.Edit -> "edit:${s.id.orEmpty()}|${s.copyOf.orEmpty()}"
+        }
+
+        private fun decode(v: String): Screen? = when {
+            v == "today" -> Screen.Today
+            v == "habits" -> Screen.Habits
+            v == "stats" -> Screen.Stats
+            v == "settings" -> Screen.Settings
+            v == "perms" -> Screen.Permissions
+            v.startsWith("detail:") -> v.removePrefix("detail:").takeIf { it.isNotEmpty() }?.let { Screen.Detail(it) }
+            v.startsWith("edit:") -> {
+                val p = v.removePrefix("edit:").split('|')
+                if (p.size != 2) null else Screen.Edit(p[0].ifEmpty { null }, p[1].ifEmpty { null })
+            }
+            else -> null
+        }
+
+        /** Saves the back stack as strings so it survives rotation and process death. */
+        fun saver(fallback: () -> Screen): Saver<Nav, ArrayList<String>> = Saver(
+            save = { nav -> ArrayList(nav.stack.map(::encode)) },
+            restore = { saved ->
+                val screens = saved.mapNotNull(::decode)
+                if (screens.isEmpty()) Nav(fallback()) else Nav(screens)
+            },
+        )
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -111,7 +153,8 @@ private fun App(resumes: Int) {
     }
     LaunchedEffect(resumes) { now = System.currentTimeMillis() }
 
-    val nav = remember { Nav(if (s.settings.onboarded) Screen.Today else Screen.Permissions) }
+    val start = { if (s.settings.onboarded) Screen.Today else Screen.Permissions }
+    val nav = rememberSaveable(saver = Nav.saver(start)) { Nav(start()) }
     BackHandler(enabled = nav.stack.size > 1) { nav.back() }
 
     val cur = nav.current
@@ -129,7 +172,7 @@ private fun App(resumes: Int) {
                 Screen.Habits -> HabitsScreen(s, now, nav)
                 Screen.Stats -> StatsScreen(s, now, nav)
                 is Screen.Detail -> DetailScreen(s, now, screen.id, nav)
-                is Screen.Edit -> EditScreen(s, screen.id, nav)
+                is Screen.Edit -> EditScreen(s, screen.id, nav, copyOf = screen.copyOf)
                 Screen.Settings -> SettingsScreen(s, resumes, nav)
                 Screen.Permissions -> PermissionsScreen(s, resumes, nav)
             }

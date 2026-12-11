@@ -1,5 +1,9 @@
 package com.harshith.nag.ui.screens
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +20,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +30,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -40,11 +43,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,8 +58,10 @@ import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
 import com.harshith.nag.data.Profile
 import com.harshith.nag.data.RepeatKind
+import com.harshith.nag.data.Store
 import com.harshith.nag.data.Task
 import com.harshith.nag.data.TaskType
+import com.harshith.nag.data.occKey
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Engine
 import com.harshith.nag.engine.Rules
@@ -62,51 +70,135 @@ import com.harshith.nag.ui.ChoiceChip
 import com.harshith.nag.ui.GhostButton
 import com.harshith.nag.ui.Nav
 import com.harshith.nag.ui.PrimaryButton
+import com.harshith.nag.ui.Screen
 import com.harshith.nag.ui.SectionLabel
 import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
+import java.time.LocalDate
 import java.util.UUID
+
+private const val DAY_MS = 86_400_000L
+
+/** Saves the weekday set across rotation / process death. */
+private val DaysSaver = Saver<Set<Int>, IntArray>(save = { it.toIntArray() }, restore = { it.toSet() })
+
+/**
+ * The form's starting values as a draft task (id "" and createdAt 0): what [EditScreen] compares
+ * against to know whether anything changed. New tasks start blank with no time picked (-1).
+ */
+private fun initialDraft(existing: Task?, copySrc: Task?, today: Long): Task {
+    val blank = Task(id = "", title = "", minuteOfDay = -1, startDay = today, createdAt = 0L)
+    return when {
+        existing != null -> {
+            // A one-off from an earlier day ("Remind me again"): never start on a past day.
+            val start = if (existing.type == TaskType.ONE_OFF && existing.startDay < today) {
+                if (existing.minuteOfDay > Clock.minuteNow()) today else today + 1
+            } else existing.startDay
+            existing.copy(id = "", createdAt = 0L, archived = false, startDay = start)
+        }
+        copySrc != null -> copySrc.copy(
+            id = "", createdAt = 0L, archived = false,
+            startDay = if (copySrc.type == TaskType.ONE_OFF) maxOf(copySrc.startDay, today) else today,
+            endDay = if (copySrc.type == TaskType.HABIT) copySrc.endDay else null,
+        )
+        else -> blank
+    }
+}
+
+/** Short "when" for the save toast: when the saved task will next nag, or null if not within ~two months. */
+private fun nextNagLabel(t: Task): String? {
+    val st = Store.get()
+    val now = System.currentTimeMillis()
+    val today = Clock.today(now)
+    if (st.nags.values.any { it.taskId == t.id && it.day == today && !it.quiet && it.nextAt <= now + 60_000L }) {
+        return "right away"
+    }
+    for (d in today..today + 60) {
+        val occ = Rules.occurrences(st, d).firstOrNull {
+            it.task.id == t.id && st.records[it.key] == null && Clock.at(d, it.minuteOfDay) > now
+        } ?: continue
+        val time = Clock.time(occ.minuteOfDay)
+        return when (d) {
+            today -> "today at $time"
+            today + 1 -> "tomorrow at $time"
+            else -> "${Clock.shortDay(d)} at $time"
+        }
+    }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditScreen(s: AppState, id: String?, nav: Nav) {
+fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     val existing = s.tasks.firstOrNull { it.id == id }
+    val copySrc = if (existing == null && copyOf != null) s.tasks.firstOrNull { it.id == copyOf } else null
     val today = Clock.today()
+    val initial = remember(id, copyOf) { initialDraft(existing, copySrc, today) }
+    val initialMonthly = initial.type == TaskType.HABIT && initial.monthDay != null
 
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var type by remember { mutableStateOf(existing?.type ?: TaskType.HABIT) }
-    var minute by remember { mutableIntStateOf(existing?.minuteOfDay ?: -1) }
-    var repeat by remember { mutableStateOf(existing?.repeat ?: RepeatKind.DAILY) }
-    var days by remember { mutableStateOf(existing?.days ?: emptySet()) }
-    var everyN by remember { mutableIntStateOf(existing?.everyN ?: 2) }
-    var perWeek by remember { mutableIntStateOf(existing?.perWeek ?: 3) }
-    var profile by remember { mutableStateOf(existing?.profile ?: Profile.STANDARD) }
-    var startDay by remember { mutableLongStateOf(existing?.startDay ?: today) }
-    var pickTime by remember { mutableStateOf(false) }
-    var pickDate by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var title by rememberSaveable(id, copyOf) { mutableStateOf(initial.title) }
+    var type by rememberSaveable(id, copyOf) { mutableStateOf(initial.type) }
+    var minute by rememberSaveable(id, copyOf) { mutableIntStateOf(initial.minuteOfDay) }
+    var repeat by rememberSaveable(id, copyOf) { mutableStateOf(initial.repeat) }
+    var days by rememberSaveable(id, copyOf, stateSaver = DaysSaver) { mutableStateOf(initial.days) }
+    var everyN by rememberSaveable(id, copyOf) { mutableIntStateOf(initial.everyN) }
+    var perWeek by rememberSaveable(id, copyOf) { mutableIntStateOf(initial.perWeek) }
+    var profile by rememberSaveable(id, copyOf) { mutableStateOf(initial.profile) }
+    var startDay by rememberSaveable(id, copyOf) { mutableLongStateOf(initial.startDay) }
+    var monthly by rememberSaveable(id, copyOf) { mutableStateOf(initialMonthly) }
+    var monthDay by rememberSaveable(id, copyOf) {
+        mutableIntStateOf(initial.monthDay ?: LocalDate.ofEpochDay(today).dayOfMonth)
+    }
+    var endDay by rememberSaveable(id, copyOf) { mutableStateOf(initial.endDay) }
+    var pickTime by rememberSaveable(id, copyOf) { mutableStateOf(false) }
+    var pickDate by rememberSaveable(id, copyOf) { mutableStateOf(false) }
+    /** Which date [pickDate] edits: false = start / one-off day, true = the habit's end date. */
+    var pickEnd by rememberSaveable(id, copyOf) { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable(id, copyOf) { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable(id, copyOf) { mutableStateOf(false) }
 
-    val valid = title.isNotBlank() && minute >= 0 && !(type == TaskType.HABIT && repeat == RepeatKind.DAYS && days.isEmpty())
+    val isHabit = type == TaskType.HABIT
+    val isMonthly = isHabit && monthly
+    val noun = if (isHabit) "habit" else "reminder"
+
+    /** The form as a task (id "" and createdAt 0), with the monthly / end-date encoding applied. */
+    val draft = Task(
+        id = "", title = title.trim(), type = type,
+        repeat = if (isMonthly) RepeatKind.DAYS else repeat,
+        days = if (isMonthly) emptySet() else days,
+        everyN = everyN, perWeek = perWeek, minuteOfDay = minute, profile = profile, startDay = startDay,
+        createdAt = 0L,
+        monthDay = if (isMonthly) monthDay else null,
+        endDay = if (isHabit) endDay?.let { maxOf(it, startDay) } else null,
+    )
+    val dirty = draft != initial
+    val leave: () -> Unit = { if (dirty) { confirmDiscard = true } else { nav.back() } }
+    BackHandler(enabled = dirty) { confirmDiscard = true }
+
+    val valid = title.isNotBlank() && minute >= 0 && !(isHabit && repeat == RepeatKind.DAYS && !isMonthly && days.isEmpty())
     val inQuiet = minute >= 0 && Clock.inQuiet(minute, s.settings.quietStart, s.settings.quietEnd)
+    // Only a hint, never a block: the engine re-arms a one-off once its day or time changes.
+    val alreadyAnswered = !inQuiet && minute >= 0 && existing != null && type == TaskType.ONE_OFF &&
+        s.records[occKey(existing.id, startDay, minute)] != null
     // Only a hint, never a block: the engine already handles a passed time. Quiet-hours note wins.
     val passedToday = !inQuiet && minute >= 0 && startDay == today && minute <= Clock.minuteNow()
-    val oneOffPassed = passedToday && type == TaskType.ONE_OFF
-    val habitPassed = passedToday && type == TaskType.HABIT && existing == null && Rules.isScheduled(
-        Task(
-            id = "", title = "", type = type, repeat = repeat, days = days, everyN = everyN, perWeek = perWeek,
-            minuteOfDay = minute, startDay = startDay, createdAt = 0L,
-        ),
-        today,
-    )
+    val oneOffPassed = passedToday && type == TaskType.ONE_OFF && !alreadyAnswered
+    val habitPassed = passedToday && isHabit && existing == null && Rules.isScheduled(draft, today)
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TopBar(if (existing == null) (if (type == TaskType.HABIT) "New habit" else "New reminder") else "Edit", onBack = { nav.back() })
+            val heading = when {
+                existing != null -> "Edit"
+                copySrc != null -> "Copy of $noun"
+                else -> "New $noun"
+            }
+            TopBar(heading, onBack = leave)
 
             OutlinedTextField(
                 value = title,
@@ -125,7 +217,8 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (existing == null) {
+            // A copy keeps its source's type.
+            if (existing == null && copySrc == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip("Habit", type == TaskType.HABIT, Modifier.weight(1f)) { type = TaskType.HABIT }
                     ChoiceChip("One-off", type == TaskType.ONE_OFF, Modifier.weight(1f)) { type = TaskType.ONE_OFF }
@@ -140,6 +233,13 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
                 AnimatedVisibility(inQuiet) {
                     Text(
                         "Inside quiet hours (${Clock.time(s.settings.quietStart)}–${Clock.time(s.settings.quietEnd)}) — this won't nag you. Pick another time or edit quiet hours.",
+                        style = T.small.copy(color = C.Ember),
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                AnimatedVisibility(alreadyAnswered) {
+                    Text(
+                        "Already answered at this time. Pick a new time or day to be reminded again.",
                         style = T.small.copy(color = C.Ember),
                         modifier = Modifier.padding(top = 8.dp),
                     )
@@ -162,7 +262,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
             }
 
             if (type == TaskType.ONE_OFF) {
-                Card(onClick = { pickDate = true }) {
+                Card(onClick = { pickEnd = false; pickDate = true }) {
                     Row {
                         Text("Day", style = T.body, modifier = Modifier.weight(1f))
                         Text(if (startDay == today) "Today" else Clock.shortDay(startDay), style = T.h3.copy(color = C.Ember))
@@ -171,14 +271,26 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
             } else {
                 SectionLabel("Repeat")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("Daily", repeat == RepeatKind.DAILY, Modifier.weight(1f)) { repeat = RepeatKind.DAILY }
-                    ChoiceChip("Specific days", repeat == RepeatKind.DAYS, Modifier.weight(1.4f)) { repeat = RepeatKind.DAYS }
+                    ChoiceChip("Daily", repeat == RepeatKind.DAILY && !monthly, Modifier.weight(1f)) {
+                        repeat = RepeatKind.DAILY; monthly = false
+                    }
+                    ChoiceChip("Monthly", monthly, Modifier.weight(1f)) { monthly = true }
+                    ChoiceChip("Specific days", repeat == RepeatKind.DAYS && !monthly, Modifier.weight(1.5f)) {
+                        repeat = RepeatKind.DAYS; monthly = false
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChoiceChip("Every N days", repeat == RepeatKind.EVERY_N, Modifier.weight(1f)) { repeat = RepeatKind.EVERY_N }
-                    ChoiceChip("X times a week", repeat == RepeatKind.X_PER_WEEK, Modifier.weight(1f)) { repeat = RepeatKind.X_PER_WEEK }
+                    ChoiceChip("Every N days", repeat == RepeatKind.EVERY_N && !monthly, Modifier.weight(1f)) {
+                        repeat = RepeatKind.EVERY_N; monthly = false
+                    }
+                    ChoiceChip("X times a week", repeat == RepeatKind.X_PER_WEEK && !monthly, Modifier.weight(1f)) {
+                        repeat = RepeatKind.X_PER_WEEK; monthly = false
+                    }
                 }
-                when (repeat) {
+                if (monthly) {
+                    Stepper("On day", monthDay, 1..31, "") { monthDay = it }
+                    if (monthDay > 28) Text("Months without that day use their last day.", style = T.small)
+                } else when (repeat) {
                     RepeatKind.DAYS -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (1..7).forEach { d ->
                             val on = d in days
@@ -200,11 +312,24 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
                     }
                     RepeatKind.DAILY -> {}
                 }
-                Card(onClick = { pickDate = true }) {
+                Card(onClick = { pickEnd = false; pickDate = true }) {
                     Row {
                         Text("Starts", style = T.body, modifier = Modifier.weight(1f))
                         Text(if (startDay == today) "Today" else Clock.shortDay(startDay), style = T.body.copy(color = C.Muted))
                     }
+                }
+                val end = endDay
+                Card(onClick = { pickEnd = true; pickDate = true }) {
+                    Row {
+                        Text("Ends", style = T.body, modifier = Modifier.weight(1f))
+                        Text(
+                            if (end == null) "Never" else Clock.shortDay(maxOf(end, startDay)),
+                            style = T.body.copy(color = if (end == null) C.Muted else C.Ember),
+                        )
+                    }
+                }
+                if (end != null) {
+                    Text("Last nag on ${Clock.shortDay(maxOf(end, startDay))}. It stays in your history after that.", style = T.small)
                 }
             }
 
@@ -224,6 +349,8 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
             }
 
             if (existing != null) {
+                Spacer(Modifier.height(4.dp))
+                GhostButton("Duplicate", Modifier.fillMaxWidth()) { nav.go(Screen.Edit(null, copyOf = existing.id)) }
                 SectionLabel("Danger zone")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton(if (existing.archived) "Unarchive" else "Archive", Modifier.weight(1f)) {
@@ -238,21 +365,21 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
 
         Box(Modifier.fillMaxWidth().background(C.Bg).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
             PrimaryButton(if (existing == null) "Save" else "Save changes", enabled = valid) {
-                val t = Task(
+                val t = draft.copy(
                     id = existing?.id ?: UUID.randomUUID().toString(),
-                    title = title.trim(),
-                    type = type,
-                    repeat = repeat,
-                    days = days,
-                    everyN = everyN,
-                    perWeek = perWeek,
-                    minuteOfDay = minute,
-                    profile = profile,
-                    startDay = startDay,
                     archived = existing?.archived ?: false,
                     createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 )
                 Engine.save(ctx, t)
+                val msg = if (t.archived) "Saved" else {
+                    val first = if (existing == null) "First" else "Next"
+                    nextNagLabel(t)?.let { "Saved. $first nag $it" } ?: "Saved. Nothing due in the next two months"
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                view.performHapticFeedback(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+                    else HapticFeedbackConstants.KEYBOARD_TAP,
+                )
                 nav.back()
             }
         }
@@ -286,16 +413,45 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
     }
 
     if (pickDate) {
-        val ds = rememberDatePickerState(initialSelectedDateMillis = startDay * 86_400_000L)
+        val endMode = pickEnd && isHabit
+        // One-offs can't be set on a past day; an end date can't come before the start.
+        val minDay: Long? = when {
+            endMode -> startDay
+            type == TaskType.ONE_OFF -> today
+            else -> null
+        }
+        val initialPick = if (endMode) maxOf(endDay ?: maxOf(startDay, today), startDay) else startDay
+        val ds = rememberDatePickerState(
+            initialSelectedDateMillis = initialPick * DAY_MS,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    minDay == null || Math.floorDiv(utcTimeMillis, DAY_MS) >= minDay
+            },
+        )
         DatePickerDialog(
             onDismissRequest = { pickDate = false },
             confirmButton = {
                 TextButton(onClick = {
-                    ds.selectedDateMillis?.let { startDay = maxOf(it / 86_400_000L, if (existing == null) today else Long.MIN_VALUE) }
+                    ds.selectedDateMillis?.let { ms ->
+                        val picked = Math.floorDiv(ms, DAY_MS)
+                        if (endMode) {
+                            endDay = maxOf(picked, startDay)
+                        } else {
+                            startDay = maxOf(picked, minDay ?: if (existing == null) today else Long.MIN_VALUE)
+                            endDay?.let { if (it < startDay) endDay = startDay }
+                        }
+                    }
                     pickDate = false
                 }) { Text("OK", color = C.Ember) }
             },
-            dismissButton = { TextButton(onClick = { pickDate = false }) { Text("Cancel", color = C.Muted) } },
+            dismissButton = {
+                Row {
+                    if (endMode && endDay != null) {
+                        TextButton(onClick = { endDay = null; pickDate = false }) { Text("No end date", color = C.Text) }
+                    }
+                    TextButton(onClick = { pickDate = false }) { Text("Cancel", color = C.Muted) }
+                }
+            },
         ) { DatePicker(state = ds) }
     }
 
@@ -304,13 +460,32 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
             onDismissRequest = { confirmDelete = false },
             containerColor = C.S2,
             title = { Text("Delete “${existing.title}”?", style = T.h3) },
-            text = { Text("This removes the habit, its streak and all of its history. This can't be undone.", style = T.small.copy(fontSize = 14.sp)) },
+            text = {
+                Text(
+                    if (existing.type == TaskType.ONE_OFF) "This removes the reminder and its history. This can't be undone."
+                    else "This removes the habit, its streak and all of its history. This can't be undone.",
+                    style = T.small.copy(fontSize = 14.sp),
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { confirmDelete = false; Engine.delete(ctx, existing.id); nav.tab(com.harshith.nag.ui.Screen.Habits) }) {
+                TextButton(onClick = { confirmDelete = false; Engine.delete(ctx, existing.id); nav.tab(Screen.Habits) }) {
                     Text("Delete forever", color = C.Red)
                 }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep it", color = C.Text) } },
+        )
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            containerColor = C.S2,
+            title = { Text("Discard changes?", style = T.h3) },
+            text = { Text("Your edits to this $noun won't be saved.", style = T.small.copy(fontSize = 14.sp)) },
+            confirmButton = {
+                TextButton(onClick = { confirmDiscard = false; nav.back() }) { Text("Discard", color = C.Red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing", color = C.Text) } },
         )
     }
 }
