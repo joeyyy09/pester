@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Picker preview for pre-Android 12 launchers; approximates layout/widget_today. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="180dp" android:height="110dp" android:viewportWidth="180" android:viewportHeight="110">
+    <!-- Card -->
+    <path android:fillColor="#FF16161A"
+        android:pathData="M20,0h140a20,20 0,0 1,20 20v70a20,20 0,0 1,-20 20h-140a20,20 0,0 1,-20 -20v-70a20,20 0,0 1,20 -20z" />
+    <!-- Flame -->
+    <group android:translateX="14" android:translateY="13" android:scaleX="0.6667" android:scaleY="0.6667">
+        <path android:fillColor="#FFFF6B2C"
+            android:pathData="M12,22c4,0 7,-3 7,-7 0,-4 -3,-6 -4,-9 -1,2 -2,3 -4,3 0,-2 -1,-4 -2,-5 -1,4 -4,6 -4,11 0,4 3,7 7,7z" />
+    </group>
+    <!-- "Today" -->
+    <path android:fillColor="#FFF5F2EE" android:pathData="M34,16h40a3,3 0,0 1,0 6h-40a3,3 0,0 1,0 -6z" />
+    <!-- Count -->
+    <path android:fillColor="#FFFF6B2C" android:pathData="M128,17h36a2.5,2.5 0,0 1,0 5h-36a2.5,2.5 0,0 1,0 -5z" />
+    <!-- Progress track + fill -->
+    <path android:fillColor="#FF2A2A2E" android:pathData="M14,34h152v4h-152z" />
+    <path android:fillColor="#FFFF6B2C" android:pathData="M14,34h76v4h-76z" />
+    <!-- Items -->
+    <path android:fillColor="#FF8A8680" android:pathData="M14,50h100a2.5,2.5 0,0 1,0 5h-100a2.5,2.5 0,0 1,0 -5z" />
+    <path android:fillColor="#FF8A8680" android:pathData="M14,66h124a2.5,2.5 0,0 1,0 5h-124a2.5,2.5 0,0 1,0 -5z" />
+    <path android:fillColor="#FF5A5752" android:pathData="M14,82h80a2.5,2.5 0,0 1,0 5h-80a2.5,2.5 0,0 1,0 -5z" />
+</vector>

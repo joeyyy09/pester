@@ -6,6 +6,9 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.RemoteViews
 import com.harshith.nag.R
@@ -28,6 +31,12 @@ class NagWidget : AppWidgetProvider() {
 
     companion object {
         private val ITEMS = intArrayOf(R.id.w_item1, R.id.w_item2, R.id.w_item3, R.id.w_item4)
+        private const val EMBER = 0xFFFF6B2C.toInt() // C.Ember
+
+        /** [text] with only its first character tinted ember (the nagging dot / the check). */
+        private fun emberLead(text: String): CharSequence = SpannableString(text).apply {
+            setSpan(ForegroundColorSpan(EMBER), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
 
         fun update(ctx: Context, s: AppState) {
             val manager = AppWidgetManager.getInstance(ctx) ?: return
@@ -46,15 +55,17 @@ class NagWidget : AppWidgetProvider() {
 
             val v = RemoteViews(ctx.packageName, R.layout.widget_today)
             v.setTextViewText(R.id.w_count, if (occ.isEmpty()) "" else "$done of ${occ.size} done")
+            v.setViewVisibility(R.id.w_progress, if (occ.isEmpty()) View.GONE else View.VISIBLE)
+            v.setProgressBar(R.id.w_progress, occ.size.coerceAtLeast(1), done, false)
             ITEMS.forEachIndexed { i, id ->
                 val o = open.getOrNull(i)
-                val text = when {
+                val text: CharSequence? = when {
                     o != null && i == ITEMS.lastIndex && open.size > ITEMS.size -> "+${open.size - i} more"
                     o != null -> {
-                        val mark = if (s.nags[o.key]?.quiet == false) "●  " else ""
-                        "$mark${Clock.time(o.minuteOfDay)}  ${o.task.title}"
+                        val line = "${Clock.time(o.minuteOfDay)}  ${o.task.title}"
+                        if (s.nags[o.key]?.quiet == false) emberLead("●  $line") else line
                     }
-                    i == 0 -> if (occ.isEmpty()) "Nothing scheduled today" else "All clear"
+                    i == 0 -> if (occ.isEmpty()) "Nothing scheduled today" else emberLead("✓ All clear")
                     else -> null
                 }
                 v.setViewVisibility(id, if (text == null) View.GONE else View.VISIBLE)
@@ -64,7 +75,7 @@ class NagWidget : AppWidgetProvider() {
                 ctx, 20, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            v.setOnClickPendingIntent(R.id.w_root, open_)
+            v.setOnClickPendingIntent(android.R.id.background, open_)
             manager.updateAppWidget(ids, v)
         }
     }
