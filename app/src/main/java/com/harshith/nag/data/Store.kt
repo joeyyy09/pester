@@ -54,9 +54,24 @@ object Store {
     /** Export for backup (Settings → Export). */
     fun exportJson(): String = encode(get()).toString(2)
 
-    fun importJson(text: String) {
-        val s = decode(JSONObject(text))
-        update { s.copy(nags = emptyMap()) }
+    /**
+     * Restore a backup (Settings → Import). Throws if [text] isn't a Nag backup, leaving the
+     * current data untouched. Live nags are dropped, and days the backup never saw are not
+     * marked missed: the day close-out resumes from yesterday.
+     */
+    fun importJson(text: String, today: Long) {
+        val o = JSONObject(text)
+        require(o.has("tasks") && o.has("v")) { "Not a Nag backup" }
+        val s = decode(o)
+        update {
+            s.copy(
+                nags = emptyMap(),
+                closedThroughDay = maxOf(s.closedThroughDay, today - 1),
+                // Today's past occurrences that the backup didn't answer must not all fire at once.
+                started = s.started + it.started,
+                sweepShownDay = it.sweepShownDay,
+            )
+        }
     }
 
     // ---------------- encoding ----------------

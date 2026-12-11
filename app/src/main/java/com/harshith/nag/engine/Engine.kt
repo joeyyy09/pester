@@ -44,6 +44,7 @@ object Engine {
         val s = Store.update { advance(it, now, fx) }
         Alerts.render(ctx, s, fx.showTakeover, fx.showSweep)
         schedule(ctx, s, now)
+        runCatching { NagWidget.update(ctx, s) }
     }
 
     private fun advance(input: AppState, now: Long, fx: Effects): AppState {
@@ -83,18 +84,23 @@ object Engine {
             started += o.key
             val at = Clock.at(today, o.minuteOfDay)
             if (at < o.task.createdAt && !o.isExtra) continue // created after its time today
-            val quiet = now - at > TOO_LATE_TO_NAG || Clock.inQuiet(o.minuteOfDay, set.quietStart, set.quietEnd)
+            // Too late to bother is quiet for the day. Inside quiet hours it is only paused (step 3).
+            val quiet = now - at > TOO_LATE_TO_NAG
             nags[o.key] = Nag(
                 key = o.key, taskId = o.task.id, day = today, minuteOfDay = o.minuteOfDay, scheduledAt = at,
                 nextLevel = o.task.profile.startLevel, nextAt = at, quiet = quiet,
             )
         }
 
-        // 3. Quiet hours: nothing is shown; anything still open is missed at midnight.
+        // 3. Quiet hours pause open nags: nothing is shown, and each one comes back when
+        // quiet hours end (unless midnight closes the day first — then it is missed).
         val inQuiet = Clock.inQuiet(minute, set.quietStart, set.quietEnd)
         var wentQuiet = false
         if (inQuiet) {
-            for ((k, n) in nags.toMap()) if (!n.quiet) nags[k] = n.copy(quiet = true, showing = false)
+            val resume = quietEndAt(set, now)
+            for ((k, n) in nags.toMap()) {
+                if (!n.quiet) nags[k] = n.copy(showing = false, nextAt = maxOf(n.nextAt, resume))
+            }
         } else {
             // 4. Escalate everything that is due.
             for ((k, n) in nags.toMap()) {
@@ -121,7 +127,7 @@ object Engine {
 
             // 5. Evening sweep: lists only nags that already went quiet. Relentless ones stop here.
             var sweepDay = s.sweepShownDay
-            if (minute >= set.sweepMinute && sweepDay != today) {
+            if (minute >= sweepMinute(set) && sweepDay != today) {
                 for ((k, n) in nags.toMap()) {
                     val t = s.tasks.firstOrNull { it.id == n.taskId }
                     if (!n.quiet && t?.profile == com.harshith.nag.data.Profile.RELENTLESS) {
@@ -152,8 +158,8 @@ object Engine {
             }
             if (first != null) { next = minOf(next, Clock.at(d, first.minuteOfDay)); break }
         }
-        val sweepToday = Clock.at(today, s.settings.sweepMinute)
-        val sweepNext = if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, s.settings.sweepMinute)
+        val sweepToday = Clock.at(today, sweepMinute(s.settings))
+        val sweepNext = if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, sweepMinute(s.settings))
         // Only real nags get the alarm-clock (status-bar icon); the sweep check is a plain exact alarm.
         val nagNext = next
         next = maxOf(minOf(next, sweepNext), now + 1_000)
@@ -174,6 +180,24 @@ object Engine {
         // Housekeeping just after midnight (closes the day). Doesn't need to be exact.
         val midnight = Clock.at(today + 1, 0) + 30_000
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, midnight, pending(ctx, AlarmReceiver.ACTION_MIDNIGHT, 3))
+    }
+
+    /** Next time quiet hours end, after [now]. */
+    private fun quietEndAt(set: com.harshith.nag.data.Settings, now: Long): Long {
+        val today = Clock.today(now)
+        val end = Clock.at(today, set.quietEnd)
+        return if (end > now) end else Clock.at(today + 1, set.quietEnd)
+    }
+
+    /**
+     * When the sweep actually runs. A sweep time inside quiet hours would never show, so it
+     * moves to the last minute before quiet hours start (same evening).
+     */
+    fun sweepMinute(set: com.harshith.nag.data.Settings): Int {
+        if (!Clock.inQuiet(set.sweepMinute, set.quietStart, set.quietEnd)) return set.sweepMinute
+        val before = set.quietStart - 1
+        // Quiet hours starting at midnight leave no slot before them that day: use quiet end.
+        return if (before >= 0) before else set.quietEnd
     }
 
     fun canExact(am: AlarmManager): Boolean =

@@ -80,7 +80,11 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
     val perms = remember(resumes, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
     val ok = perms.count { it.granted }
     var editing by remember { mutableStateOf<TimeField?>(null) }
+    var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val set = s.settings
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pendingImport = uri
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -125,7 +129,12 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Quiet hours start", Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
                 SettingRow("Quiet hours end", Clock.time(set.quietEnd)) { editing = TimeField.QUIET_END }
-                SettingRow("Evening sweep", Clock.time(set.sweepMinute)) { editing = TimeField.SWEEP }
+                val sweepAt = Engine.sweepMinute(set)
+                SettingRow(
+                    "Evening sweep",
+                    if (sweepAt == set.sweepMinute) Clock.time(set.sweepMinute)
+                    else "${Clock.time(set.sweepMinute)} · runs ${Clock.time(sweepAt)} (quiet hours)",
+                ) { editing = TimeField.SWEEP }
             }
         }
         item {
@@ -149,6 +158,9 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                         .putExtra(Intent.EXTRA_SUBJECT, "Nag backup")
                         .putExtra(Intent.EXTRA_TEXT, Store.exportJson())
                     ctx.startActivity(Intent.createChooser(send, "Save Nag backup"))
+                }
+                SettingRow("Import backup", "Replace from JSON") {
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                 }
             }
         }
@@ -190,6 +202,31 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                     ),
                 )
             },
+        )
+    }
+
+    pendingImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            containerColor = C.S2,
+            title = { Text("Replace all data?", style = T.body) },
+            text = { Text("Your habits, history and settings will be replaced by the backup. Export first if you want to keep what's here.", style = T.small) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    val ok = runCatching {
+                        val text = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
+                        Store.importJson(text, Clock.today())
+                        Engine.tick(ctx)
+                    }
+                    Toast.makeText(
+                        ctx,
+                        if (ok.isSuccess) "Backup restored" else "Couldn't read that file as a Nag backup",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }) { Text("Replace", color = C.Ember) }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancel", color = C.Muted) } },
         )
     }
 }

@@ -76,6 +76,12 @@ class TakeoverActivity : ComponentActivity() {
     // already set, so it simply returns then. (No onStop handling — lock-screen launches
     // can emit spurious stop/start pairs on some phones.)
 
+    /** Home / Recents (a deliberate user exit, never a lock-screen glitch): silence at once. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        Sounder.stop()
+    }
+
     companion object {
         const val EXTRA_MODE = "mode"
         const val MODE_NAG = "nag"
