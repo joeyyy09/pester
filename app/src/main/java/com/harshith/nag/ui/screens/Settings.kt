@@ -137,7 +137,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Escalation profiles · set per habit", Modifier.semantics { heading() }) }
+        item { SectionLabel("Escalation profiles · set per habit") }
         Profile.entries.forEach { p ->
             item {
                 val n = s.tasks.count { !it.archived && it.type != TaskType.ONE_OFF && it.profile == p }
@@ -151,7 +151,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Timing", Modifier.semantics { heading() }) }
+        item { SectionLabel("Timing") }
         item {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Quiet hours start", Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
@@ -176,14 +176,14 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Try it", Modifier.semantics { heading() }) }
+        item { SectionLabel("Try it") }
         item {
             PrimaryButton("Send a test nag in 10 s") {
                 Engine.scheduleTest(ctx, 10)
                 Toast.makeText(ctx, testNagMessage(ctx), Toast.LENGTH_LONG).show()
             }
         }
-        item { SectionLabel("Your data", Modifier.semantics { heading() }) }
+        item { SectionLabel("Your data") }
         item {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Export backup", "Save file") {
@@ -213,7 +213,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             )
         }
 
-        item { SectionLabel("About", Modifier.semantics { heading() }) }
+        item { SectionLabel("About") }
         item { AboutCard(onLicenses = { showLicenses = true }) }
         item {
             Text(
