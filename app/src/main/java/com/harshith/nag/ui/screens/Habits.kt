@@ -15,35 +15,51 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
+import com.harshith.nag.data.Outcome
+import com.harshith.nag.data.Record
 import com.harshith.nag.data.RepeatKind
 import com.harshith.nag.data.Task
+import com.harshith.nag.data.TaskType
 import com.harshith.nag.engine.Clock
+import com.harshith.nag.engine.Corrections
 import com.harshith.nag.engine.Rules
 import com.harshith.nag.ui.Bar
 import com.harshith.nag.ui.Card
 import com.harshith.nag.ui.CellBox
+import com.harshith.nag.ui.ChoiceChip
 import com.harshith.nag.ui.DayDots
 import com.harshith.nag.ui.Flame
+import com.harshith.nag.ui.GhostButton
 import com.harshith.nag.ui.Nav
 import com.harshith.nag.ui.Screen
 import com.harshith.nag.ui.SectionLabel
@@ -51,12 +67,54 @@ import com.harshith.nag.ui.StatTile
 import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+// ---- Shared helpers ------------------------------------------------------------------------
+
+private fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+
+/** A one-off still ahead: later than today, or today and not answered yet. */
+private fun isUpcoming(s: AppState, t: Task, today: Long): Boolean =
+    t.startDay > today || (t.startDay == today && s.records.keys.none { it.startsWith("${t.id}|${t.startDay}|") })
+
+/** The most recent answer recorded for a task (by day, then time answered). */
+private fun latestRecord(s: AppState, t: Task): Record? =
+    s.records.entries.mapNotNull { (k, r) ->
+        val p = k.split('|')
+        if (p.size == 3 && p[0] == t.id) (p[1].toLongOrNull() ?: return@mapNotNull null) to r else null
+    }.maxWithOrNull(compareBy<Pair<Long, Record>> { it.first }.thenBy { it.second.at })?.second
+
+private fun outcomeLabel(o: Outcome): String = when (o) {
+    Outcome.DONE -> "Done"
+    Outcome.LATE -> "Done late"
+    Outcome.MISSED -> "Missed"
+    Outcome.MOVED -> "Moved"
+    Outcome.CLEARED -> "Cleared"
+    Outcome.SKIPPED -> "Skipped"
+    Outcome.REST -> "Rest day"
+}
+
+private fun relDay(day: Long, today: Long): String = when (day) {
+    today -> "Today"
+    today + 1 -> "Tomorrow"
+    else -> Clock.shortDay(day)
+}
+
+// ---- Habits list ---------------------------------------------------------------------------
 
 @Composable
 fun HabitsScreen(s: AppState, now: Long, nav: Nav) {
     val today = Clock.today(now)
     var showArchived by remember { mutableStateOf(false) }
-    val active = s.tasks.filter { !it.archived }.sortedBy { it.minuteOfDay }
+    var showPast by remember { mutableStateOf(false) }
+    val active = s.tasks.filter { !it.archived }
+    val habits = active.filter { it.type == TaskType.HABIT }.sortedBy { it.minuteOfDay }
+    val oneOffs = active.filter { it.type == TaskType.ONE_OFF }
+    val (upcoming, past) = oneOffs.partition { isUpcoming(s, it, today) }
+    val upcomingSorted = upcoming.sortedWith(compareBy<Task> { it.startDay }.thenBy { it.minuteOfDay })
+    val pastSorted = past.sortedWith(compareByDescending<Task> { it.startDay }.thenByDescending { it.minuteOfDay })
     val archived = s.tasks.filter { it.archived }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -66,25 +124,50 @@ fun HabitsScreen(s: AppState, now: Long, nav: Nav) {
         item {
             Text("Habits", style = T.h1.copy(fontSize = 40.sp))
             Text(
-                "${active.size} active" + if (archived.isNotEmpty()) " · ${archived.size} archived" else "",
+                "${plural(habits.size, "habit", "habits")} · ${plural(oneOffs.size, "reminder", "reminders")}" +
+                    if (archived.isNotEmpty()) " · ${archived.size} archived" else "",
                 style = T.small,
             )
         }
-        if (active.isEmpty()) {
+        if (habits.isEmpty() && oneOffs.isEmpty()) {
             item { EmptyState { nav.go(Screen.Edit(null)) } }
         }
-        active.forEach { t -> item(key = t.id) { HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) } } }
-        if (archived.isNotEmpty()) {
-            item {
-                Text(
-                    if (showArchived) "Hide archived" else "Show archived (${archived.size})",
-                    style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showArchived = !showArchived }.padding(vertical = 12.dp),
-                )
+        habits.forEach { t -> item(key = t.id) { HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) } } }
+        if (upcomingSorted.isNotEmpty()) {
+            item(key = "label-reminders") { SectionLabel("Reminders") }
+            upcomingSorted.forEach { t ->
+                item(key = t.id) { ReminderRow(s, t, today, muted = false) { nav.go(Screen.Detail(t.id)) } }
             }
-            if (showArchived) archived.forEach { t -> item(key = t.id) { HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) } } }
+        }
+        if (pastSorted.isNotEmpty()) {
+            item(key = "toggle-past") {
+                ToggleText(if (showPast) "Hide past reminders" else "Past reminders (${pastSorted.size})") { showPast = !showPast }
+            }
+            if (showPast) pastSorted.forEach { t ->
+                item(key = t.id) { ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) } }
+            }
+        }
+        if (archived.isNotEmpty()) {
+            item(key = "toggle-archived") {
+                ToggleText(if (showArchived) "Hide archived" else "Show archived (${archived.size})") { showArchived = !showArchived }
+            }
+            if (showArchived) archived.forEach { t ->
+                item(key = t.id) {
+                    if (t.type == TaskType.ONE_OFF) ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) }
+                    else HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ToggleText(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 12.dp),
+    )
 }
 
 @Composable
@@ -115,10 +198,48 @@ private fun HabitRow(s: AppState, t: Task, today: Long, onClick: () -> Unit) {
     }
 }
 
+/** A one-off reminder: title and when. Past (muted) rows also say how it ended. */
+@Composable
+private fun ReminderRow(s: AppState, t: Task, today: Long, muted: Boolean, onClick: () -> Unit) {
+    val whenText = "${relDay(t.startDay, today)} · ${Clock.time(t.minuteOfDay)}"
+    val sub = if (muted) {
+        val outcome = latestRecord(s, t)?.let { outcomeLabel(it.outcome) } ?: "No answer"
+        "$outcome · $whenText"
+    } else whenText
+    Card(onClick = onClick) {
+        Text(t.title, style = T.body.copy(color = if (muted) C.Muted else C.Text))
+        Text(sub, style = T.small)
+    }
+}
+
+// ---- Stats ---------------------------------------------------------------------------------
+
+private enum class Range(val chip: String, val keptLabel: String, val doneLabel: String) {
+    WEEK("Week", "Kept this week", "Done / due"),
+    DAYS30("30 days", "Kept · 30 days", "Done / due · 30d"),
+    ALL("All time", "Kept · all time", "Done / due · all");
+
+    fun from(today: Long): Long = when (this) {
+        WEEK -> Clock.weekStart(today)
+        DAYS30 -> today - 29
+        ALL -> Long.MIN_VALUE
+    }
+
+    fun keptLine(k: Int, d: Int): String = when (this) {
+        WEEK -> if (d == 0) "Nothing due yet this week" else "$k of $d kept this week"
+        DAYS30 -> if (d == 0) "Nothing due in the last 30 days" else "$k of $d kept in the last 30 days"
+        ALL -> if (d == 0) "Nothing due yet" else "$k of $d kept all time"
+    }
+}
+
+private val WEEK_LABEL = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
 @Composable
 fun StatsScreen(s: AppState, now: Long, nav: Nav) {
     val today = Clock.today(now)
-    val (kept, due) = Rules.keptThisWeek(s, today)
+    var range by rememberSaveable { mutableStateOf(Range.WEEK) }
+    val from = range.from(today)
+    val (kept, due) = Rules.kept(s, from, today)
     val reasons = Rules.reasons(s)
     val total = reasons.sumOf { it.second }.coerceAtLeast(1)
     LazyColumn(
@@ -129,11 +250,17 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
         item { Text("Stats", style = T.h1.copy(fontSize = 40.sp)) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatTile(if (due == 0) "—" else "${kept * 100 / due}%", "Kept this week", Modifier.weight(1f))
-                StatTile("${Rules.perfectDays(s, today)}", "Perfect days", Modifier.weight(1f))
-                StatTile("$kept/$due", "Done / due", Modifier.weight(1f))
+                Range.entries.forEach { r -> ChoiceChip(r.chip, range == r, Modifier.weight(1f)) { range = r } }
             }
         }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatTile(if (due == 0) "—" else "${kept * 100 / due}%", range.keptLabel, Modifier.weight(1f))
+                StatTile("${Rules.perfectDays(s, today)}", "Perfect days", Modifier.weight(1f))
+                StatTile("$kept/$due", range.doneLabel, Modifier.weight(1f))
+            }
+        }
+        item { WeeksCard(s, today) }
         item {
             Card {
                 Text("Why you skip", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
@@ -145,15 +272,15 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
             }
         }
         item { SectionLabel("Habits") }
-        s.tasks.filter { !it.archived }.forEach { t ->
+        s.tasks.filter { !it.archived && it.type == TaskType.HABIT }.forEach { t ->
             item(key = t.id) {
                 val st = Rules.streak(s, t, today)
-                val (k, d) = Rules.keptThisWeek(s, today, t.id)
+                val (k, d) = Rules.kept(s, from, today, t.id)
                 Card(onClick = { nav.go(Screen.Detail(t.id)) }, padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(t.title, style = T.body)
-                            Text(if (d == 0) "Nothing due yet this week" else "$k of $d kept this week", style = T.small)
+                            Text(range.keptLine(k, d), style = T.small)
                         }
                         Flame(16.dp, if (st > 0) C.Ember else C.Muted)
                         Spacer(Modifier.width(4.dp))
@@ -165,8 +292,50 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
     }
 }
 
+/** Kept % for each of the last 8 weeks, oldest first. Computed on demand from records. */
 @Composable
-private fun ReasonBar(label: String, pct: Int, color: androidx.compose.ui.graphics.Color) {
+private fun WeeksCard(s: AppState, today: Long) {
+    val maxBar = 80.dp
+    val thisWeek = Clock.weekStart(today)
+    val weeks = (7 downTo 0).map { back ->
+        val ws = thisWeek - back * 7
+        val (k, d) = Rules.kept(s, ws, minOf(ws + 6, today))
+        Triple(ws, k, d)
+    }
+    Card {
+        Text("Last 8 weeks", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+            weeks.forEach { (ws, k, d) ->
+                val pct = if (d == 0) -1 else k * 100 / d
+                val label = LocalDate.ofEpochDay(ws).format(WEEK_LABEL)
+                val color: Color = when {
+                    pct < 0 -> C.Line2
+                    ws == thisWeek -> C.Ember
+                    else -> C.EmberDim
+                }
+                Column(
+                    Modifier.weight(1f).semantics {
+                        contentDescription = if (pct < 0) "Week of $label: nothing due" else "Week of $label: $pct% kept"
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(if (pct < 0) "" else "$pct%", style = T.small.copy(fontSize = 10.sp), maxLines = 1)
+                    Spacer(Modifier.height(4.dp))
+                    Box(Modifier.height(maxBar).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+                        val h = if (pct <= 0) 3.dp else maxBar * (pct / 100f)
+                        Box(Modifier.fillMaxWidth().height(h).clip(RoundedCornerShape(4.dp)).background(color))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(label, style = T.small.copy(fontSize = 10.sp), maxLines = 1, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReasonBar(label: String, pct: Int, color: Color) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = T.small.copy(color = C.Text), modifier = Modifier.width(118.dp), maxLines = 1)
         Box(Modifier.weight(1f)) { Bar(pct / 100f, color) }
@@ -174,16 +343,13 @@ private fun ReasonBar(label: String, pct: Int, color: androidx.compose.ui.graphi
     }
 }
 
+// ---- Detail --------------------------------------------------------------------------------
+
 @Composable
 fun DetailScreen(s: AppState, now: Long, id: String, nav: Nav) {
     val t = s.tasks.firstOrNull { it.id == id }
     if (t == null) { LaunchedEffect(id) { nav.back() }; return }
     val today = Clock.today(now)
-    val streak = Rules.streak(s, t, today)
-    val best = maxOf(Rules.bestStreak(s, t), streak)
-    val (k, d) = Rules.keptThisWeek(s, today, t.id)
-    val reasons = Rules.reasons(s, t.id)
-    val total = reasons.sumOf { it.second }.coerceAtLeast(1)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 48.dp),
@@ -200,51 +366,106 @@ fun DetailScreen(s: AppState, now: Long, id: String, nav: Nav) {
             Text(t.title, style = T.h1.copy(fontSize = 32.sp))
             Text("${Rules.repeatLabel(t)} at ${Clock.time(t.minuteOfDay)} · ${t.profile.label}", style = T.small.copy(fontSize = 14.sp))
         }
-        item {
-            Card {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Flame(40.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("$streak", style = T.h1.copy(fontSize = 48.sp))
-                        Text(if (t.repeat == RepeatKind.X_PER_WEEK) "weeks in a row" else "in a row", style = T.small)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Best", style = T.small)
-                        Text("$best", style = T.h2.copy(fontSize = 24.sp))
-                    }
+        if (t.type == TaskType.ONE_OFF) {
+            item { ReminderCard(s, t, today, nav) }
+        } else {
+            habitDetail(s, t, today)
+        }
+    }
+}
+
+/** One-offs have no streak or heatmap: just when, how it went, and a quick way to set it again. */
+@Composable
+private fun ReminderCard(s: AppState, t: Task, today: Long, nav: Nav) {
+    val upcoming = isUpcoming(s, t, today)
+    val rec = latestRecord(s, t)
+    val status = when {
+        upcoming -> "Upcoming"
+        rec != null -> outcomeLabel(rec.outcome)
+        else -> "No answer"
+    }
+    Card {
+        Text("${relDay(t.startDay, today)} · ${Clock.time(t.minuteOfDay)}", style = T.h3.copy(fontSize = 20.sp))
+        Spacer(Modifier.height(4.dp))
+        Text(status, style = T.body.copy(color = if (upcoming) C.Ember else C.Text))
+        rec?.reason?.let {
+            Spacer(Modifier.height(4.dp))
+            Text("Reason: $it", style = T.small)
+        }
+        Spacer(Modifier.height(14.dp))
+        GhostButton("Remind me again", Modifier.fillMaxWidth()) { nav.go(Screen.Edit(t.id)) }
+    }
+}
+
+private fun LazyListScope.habitDetail(s: AppState, t: Task, today: Long) {
+    item {
+        val streak = Rules.streak(s, t, today)
+        val best = maxOf(Rules.bestStreak(s, t), streak)
+        Card {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Flame(40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("$streak", style = T.h1.copy(fontSize = 48.sp))
+                    Text(if (t.repeat == RepeatKind.X_PER_WEEK) "weeks in a row" else "in a row", style = T.small)
                 }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatTile(if (d == 0) "—" else "${k * 100 / d}%", "Kept this week", Modifier.weight(1f))
-                StatTile("${Rules.skipsLeft(s, t.id, today)}", "Skips left", Modifier.weight(1f))
-                StatTile(
-                    if (t.repeat == RepeatKind.X_PER_WEEK) "${Rules.doneInWeek(s, t, today)}/${t.perWeek}" else Clock.hm(t.minuteOfDay),
-                    if (t.repeat == RepeatKind.X_PER_WEEK) "This week" else Clock.ampm(t.minuteOfDay),
-                    Modifier.weight(1f),
-                )
-            }
-        }
-        item { Heatmap(s, t, today) }
-        item {
-            Card {
-                Text("Why you skip it", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-                Spacer(Modifier.height(10.dp))
-                if (reasons.isEmpty()) Text("Nothing yet.", style = T.small)
-                reasons.take(4).forEachIndexed { i, (label, n) ->
-                    ReasonBar(label, n * 100 / total, listOf(C.Ember, C.EmberDeep, C.EmberDim, C.Line2)[i])
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Best", style = T.small)
+                    Text("$best", style = T.h2.copy(fontSize = 24.sp))
                 }
             }
         }
     }
+    item {
+        val (k, d) = Rules.kept(s, today - 29, today, t.id)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile(if (d == 0) "—" else "${k * 100 / d}%", "Kept · 30 days", Modifier.weight(1f))
+            StatTile("${Rules.skipsLeft(s, t.id, today)}", "Skips left", Modifier.weight(1f))
+            StatTile(
+                if (t.repeat == RepeatKind.X_PER_WEEK) "${Rules.doneInWeek(s, t, today)}/${t.perWeek}" else Clock.hm(t.minuteOfDay),
+                if (t.repeat == RepeatKind.X_PER_WEEK) "This week" else Clock.ampm(t.minuteOfDay).ifEmpty { "Daily time" },
+                Modifier.weight(1f),
+            )
+        }
+    }
+    item { Heatmap(s, t, today) }
+    item {
+        val reasons = Rules.reasons(s, t.id)
+        val total = reasons.sumOf { it.second }.coerceAtLeast(1)
+        Card {
+            Text("Why you skip it", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+            Spacer(Modifier.height(10.dp))
+            if (reasons.isEmpty()) Text("Nothing yet.", style = T.small)
+            reasons.take(4).forEachIndexed { i, (label, n) ->
+                ReasonBar(label, n * 100 / total, listOf(C.Ember, C.EmberDeep, C.EmberDim, C.Line2)[i])
+            }
+        }
+    }
+}
+
+// ---- Heatmap + past-day fixes --------------------------------------------------------------
+
+/** The record a fix on [day] would touch — same key choice as [Corrections.setRecord]. */
+private fun recordForFix(s: AppState, t: Task, day: Long): Record? {
+    val prefix = "${t.id}|$day|"
+    val keys = s.records.keys.filter { it.startsWith(prefix) }
+    val key = keys.firstOrNull { it.removePrefix(prefix).toIntOrNull() == t.minuteOfDay } ?: keys.firstOrNull()
+    return key?.let { s.records[it] }
 }
 
 @Composable
 private fun Heatmap(s: AppState, t: Task, today: Long) {
     val weeks = 15
     val start = Clock.weekStart(today) - (weeks - 1) * 7
+    val ctx = LocalContext.current
+    var fixing by remember { mutableStateOf<Long?>(null) }
+    val firstFixable = maxOf(t.startDay, Clock.today(t.createdAt))
+    fun fixable(day: Long): Boolean =
+        !t.archived && day < today && day >= firstFixable &&
+            (Rules.isScheduled(t, day) || s.records.keys.any { it.startsWith("${t.id}|$day|") })
+    val doneCount = s.records.count { (k, r) ->
+        k.startsWith("${t.id}|") && (r.outcome == Outcome.DONE || r.outcome == Outcome.LATE)
+    }
     Card {
         Row {
             Text("Last $weeks weeks", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
@@ -263,8 +484,15 @@ private fun Heatmap(s: AppState, t: Task, today: Long) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         (0 until 7).forEach { i ->
                             val day = start + w * 7 + i
-                            if (day > today) Box(Modifier.size(14.dp))
-                            else CellBox(Rules.cell(s, t, day, today), 14.dp, 4.dp)
+                            when {
+                                day > today -> Box(Modifier.size(14.dp))
+                                fixable(day) -> Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable(onClickLabel = "Fix ${Clock.shortDay(day)}", role = Role.Button) { fixing = day },
+                                ) { CellBox(Rules.cell(s, t, day, today), 14.dp, 4.dp) }
+                                else -> CellBox(Rules.cell(s, t, day, today), 14.dp, 4.dp)
+                            }
                         }
                     }
                 }
@@ -275,6 +503,53 @@ private fun Heatmap(s: AppState, t: Task, today: Long) {
             Legend(Rules.Cell.DONE, "Done"); Legend(Rules.Cell.LATE, "Late"); Legend(Rules.Cell.SKIPPED, "Skip")
             Legend(Rules.Cell.MISSED, "Missed"); Legend(Rules.Cell.PENDING, "Today")
         }
+        if (!t.archived) {
+            Spacer(Modifier.height(8.dp))
+            Text("Tap a past day to fix it", style = T.small)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Done ${plural(doneCount, "time", "times")} · since ${Clock.shortDay(t.startDay)}", style = T.small)
+    }
+
+    fixing?.let { day ->
+        val current = recordForFix(s, t, day)
+        val xWeek = t.repeat == RepeatKind.X_PER_WEEK
+        val choices: List<Pair<String, Outcome?>> =
+            if (xWeek) listOf("Done" to Outcome.DONE, "Done late" to Outcome.LATE, "Clear" to null)
+            else listOf("Done" to Outcome.DONE, "Done late" to Outcome.LATE, "Skipped" to Outcome.SKIPPED, "Missed" to Outcome.MISSED)
+        AlertDialog(
+            onDismissRequest = { fixing = null },
+            containerColor = C.S2,
+            title = { Text(Clock.shortDay(day), style = T.body) },
+            text = {
+                Column {
+                    Text(
+                        "Now: " + (current?.let { outcomeLabel(it.outcome) } ?: if (xWeek) "Nothing (neutral)" else "Nothing recorded"),
+                        style = T.small,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    choices.forEach { (label, outcome) ->
+                        val selected = if (outcome == null) current == null else current?.outcome == outcome
+                        TextButton(
+                            onClick = {
+                                fixing = null
+                                Corrections.setRecord(ctx, t.id, day, outcome)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                label,
+                                color = if (selected) C.Ember else C.Text,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { fixing = null }) { Text("Cancel", color = C.Muted) } },
+        )
     }
 }
 
