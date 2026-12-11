@@ -13,6 +13,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Store.init(context.applicationContext)
             when (intent.action) {
                 ACTION_TEST -> Alerts.showTest(context)
+                ACTION_DISMISS -> Engine.minimise(context)
                 else -> Engine.tick(context)
             }
         }
@@ -22,6 +23,7 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_TICK = "com.harshith.nag.TICK"
         const val ACTION_MIDNIGHT = "com.harshith.nag.MIDNIGHT"
         const val ACTION_TEST = "com.harshith.nag.TEST"
+        const val ACTION_DISMISS = "com.harshith.nag.DISMISS"
     }
 }
 

@@ -4,11 +4,15 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import com.harshith.nag.R
 import com.harshith.nag.data.AppState
@@ -17,6 +21,7 @@ import com.harshith.nag.ui.takeover.TakeoverActivity
 /** Notifications + launching the takeover. */
 object Alerts {
     const val CH_NAG = "nag_takeover"
+    const val CH_NAG_BANNER = "nag_banner"
     const val CH_STATUS = "nag_status"
     private const val ID_TAKEOVER = 1
     private const val ID_STATUS = 2
@@ -29,6 +34,21 @@ object Alerts {
                 description = "Full-screen nags. Sound and vibration are played by the takeover itself."
                 setSound(null, null)
                 enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_NAG_BANNER, "Takeovers · phone in use", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Nags shown as a banner while you use the phone and Pester can't draw over other apps."
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 400, 300, 400)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
         )
@@ -113,7 +133,7 @@ object Alerts {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val p = pi(ctx, mode, code)
         if (canNotify(ctx)) {
-            val n = Notification.Builder(ctx, CH_NAG)
+            val n = Notification.Builder(ctx, channelFor(ctx, mode))
                 .setSmallIcon(R.drawable.ic_flame)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -124,6 +144,7 @@ object Alerts {
                 .setAutoCancel(false)
                 .setContentIntent(p)
                 .setFullScreenIntent(p, true)
+                .apply { if (mode != TakeoverActivity.MODE_TEST) setDeleteIntent(dismissIntent(ctx)) }
                 .build()
             // An update to a notification that is already posted does not launch its
             // full-screen intent again, so each escalation (screen off, phone locked) would
@@ -137,6 +158,25 @@ object Alerts {
             runCatching { ctx.startActivity(takeoverIntent(ctx, mode)) }
         }
     }
+
+    /**
+     * Phone in use without "Display over other apps": the full-screen intent only shows a
+     * heads-up banner and the takeover (which plays its own sound) never opens, so post on the
+     * audible channel. Otherwise the takeover opens and plays the sound itself: stay silent here.
+     */
+    private fun channelFor(ctx: Context, mode: String): String {
+        if (mode != TakeoverActivity.MODE_NAG && mode != TakeoverActivity.MODE_SWEEP) return CH_NAG
+        if (Settings.canDrawOverlays(ctx)) return CH_NAG
+        val interactive = ctx.getSystemService(PowerManager::class.java)?.isInteractive == true
+        val locked = ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
+        return if (interactive && !locked) CH_NAG_BANNER else CH_NAG
+    }
+
+    /** Swiping the takeover notification away counts as ignoring it, like Back on the takeover. */
+    private fun dismissIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
+        ctx, 14, Intent(ctx, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_DISMISS),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     fun showTest(ctx: Context) {
         fullScreen(ctx, ID_TAKEOVER, TakeoverActivity.MODE_TEST, "Test nag", "This is what a takeover looks like", 13)
