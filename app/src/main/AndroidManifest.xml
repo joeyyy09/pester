@@ -60,7 +60,7 @@
         <receiver
             android:name=".engine.NagWidget"
             android:exported="false"
-            android:label="Nag · Today">
+            android:label="Pester · Today">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

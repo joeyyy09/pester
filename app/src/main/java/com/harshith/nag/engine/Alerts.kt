@@ -60,7 +60,7 @@ object Alerts {
         if (showing.isEmpty()) nm.cancel(ID_TAKEOVER)
         if (showTakeover && showing.isNotEmpty()) {
             val first = showing.minBy { it.scheduledAt }
-            val title = s.tasks.firstOrNull { it.id == first.taskId }?.title ?: "Nag"
+            val title = s.tasks.firstOrNull { it.id == first.taskId }?.title ?: "Pester"
             val more = if (showing.size > 1) " · +${showing.size - 1} more" else ""
             fullScreen(ctx, ID_TAKEOVER, TakeoverActivity.MODE_NAG, title,
                 "${Rules.ordinal(first.level)} reminder · ${Clock.time(first.minuteOfDay)}$more", 10)

@@ -155,9 +155,9 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Export backup", "Share JSON") {
                     val send = Intent(Intent.ACTION_SEND).setType("application/json")
-                        .putExtra(Intent.EXTRA_SUBJECT, "Nag backup")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Pester backup")
                         .putExtra(Intent.EXTRA_TEXT, Store.exportJson())
-                    ctx.startActivity(Intent.createChooser(send, "Save Nag backup"))
+                    ctx.startActivity(Intent.createChooser(send, "Save Pester backup"))
                 }
                 SettingRow("Import backup", "Replace from JSON") {
                     importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
@@ -166,7 +166,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         }
         item {
             Text(
-                "Nag runs nothing in the background. Each reminder is a single system alarm, so battery use between nags is effectively zero.",
+                "Pester runs nothing in the background. Each reminder is a single system alarm, so battery use between nags is effectively zero.",
                 style = T.small, modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -221,7 +221,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                     }
                     Toast.makeText(
                         ctx,
-                        if (ok.isSuccess) "Backup restored" else "Couldn't read that file as a Nag backup",
+                        if (ok.isSuccess) "Backup restored" else "Couldn't read that file as a Pester backup",
                         Toast.LENGTH_LONG,
                     ).show()
                 }) { Text("Replace", color = C.Ember) }
@@ -307,7 +307,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
             item {
                 if (first) {
                     Spacer(Modifier.height(24.dp))
-                    Text("Let Nag nag you", style = T.h1)
+                    Text("Let Pester pester you", style = T.h1)
                     Text(
                         "Six switches make the takeover work. It takes a minute, and you only do it once.",
                         style = T.small.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
@@ -370,7 +370,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
             if (first) {
                 Text(
-                    "Continue to Nag",
+                    "Continue to Pester",
                     style = T.button.copy(color = C.Muted),
                     modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(12.dp))
                         .clickable {

@@ -1,4 +1,4 @@
-# Nag
+# Pester
 
 A personal Android tasks app where reminders take over the screen until you answer.
 

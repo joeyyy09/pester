@@ -287,7 +287,7 @@ fun EmptyState(onAdd: () -> Unit) {
     ) {
         Box(Modifier.size(96.dp).clip(CircleShape).background(C.S1), contentAlignment = Alignment.Center) { Flame(44.dp) }
         Text("Nothing to nag you about yet", style = T.h2.copy(fontFamily = Grotesk))
-        Text("Add a habit and pick a time. When it's due, Nag takes over your screen until you answer.", style = T.small.copy(fontSize = 14.sp))
+        Text("Add a habit and pick a time. When it's due, Pester takes over your screen until you answer.", style = T.small.copy(fontSize = 14.sp))
         Spacer(Modifier.height(8.dp))
         PrimaryButton("Add your first habit", onClick = onAdd)
     }

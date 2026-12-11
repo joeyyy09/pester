@@ -61,7 +61,7 @@ object Store {
      */
     fun importJson(text: String, today: Long) {
         val o = JSONObject(text)
-        require(o.has("tasks") && o.has("v")) { "Not a Nag backup" }
+        require(o.has("tasks") && o.has("v")) { "Not a Pester backup" }
         val s = decode(o)
         update {
             s.copy(
