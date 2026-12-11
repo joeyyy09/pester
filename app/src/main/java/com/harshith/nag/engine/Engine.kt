@@ -39,11 +39,31 @@ object Engine {
 
     private data class Effects(var showTakeover: Boolean = false, var showSweep: Boolean = false)
 
-    fun tick(ctx: Context, now: Long = System.currentTimeMillis()) {
+    /**
+     * Advances the state machine and re-arms the alarm. Never throws: a bug or a bad file must
+     * not kill the process or, worse, leave no alarm armed. [repost] re-shows any takeover that
+     * was on screen (after a reboot the full-screen notification is gone).
+     */
+    fun tick(ctx: Context, now: Long = System.currentTimeMillis(), repost: Boolean = false) {
         val fx = Effects()
-        val s = Store.update { advance(it, now, fx) }
-        Alerts.render(ctx, s, fx.showTakeover, fx.showSweep)
-        schedule(ctx, s, now)
+        var s = Store.get()
+        try {
+            s = Store.update { advance(it, now, fx) }
+            if (repost && s.nags.values.any { it.showing && !it.quiet && s.records[it.key] == null }) fx.showTakeover = true
+        } catch (e: Exception) {
+            // Keep the last good state; the alarm below makes sure we try again.
+        }
+        runCatching { Alerts.render(ctx, s, fx.showTakeover, fx.showSweep) }
+        try {
+            schedule(ctx, s, now)
+        } catch (e: Exception) {
+            // Whatever went wrong, never end up with nothing armed: retry in 5 minutes.
+            runCatching {
+                ctx.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP, now + 5 * MIN, pending(ctx, AlarmReceiver.ACTION_TICK, 1),
+                )
+            }
+        }
         runCatching { NagWidget.update(ctx, s) }
     }
 
@@ -62,7 +82,8 @@ object Engine {
             for (d in from until today) {
                 for (o in Rules.occurrences(s, d)) {
                     if (recs[o.key] != null) continue
-                    if (Clock.at(d, o.minuteOfDay) < o.task.createdAt) continue
+                    // Habits created after their time that day don't count; a one-off still does.
+                    if (o.task.type == TaskType.HABIT && Clock.at(d, o.minuteOfDay) < o.task.createdAt) continue
                     if (o.task.repeat == RepeatKind.X_PER_WEEK && o.task.type == TaskType.HABIT && !o.isExtra) continue
                     recs[o.key] = Record(Outcome.MISSED, null, now)
                 }
@@ -83,7 +104,9 @@ object Engine {
             if (o.minuteOfDay > minute || o.key in started || s.records[o.key] != null) continue
             started += o.key
             val at = Clock.at(today, o.minuteOfDay)
-            if (at < o.task.createdAt && !o.isExtra) continue // created after its time today
+            // A habit created after its time today starts tomorrow. A one-off whose time already
+            // passed still reminds: now if recent enough, otherwise quietly (the sweep lists it).
+            if (o.task.type == TaskType.HABIT && at < o.task.createdAt && !o.isExtra) continue
             // Too late to bother is quiet for the day. Inside quiet hours it is only paused (step 3).
             val quiet = now - at > TOO_LATE_TO_NAG
             nags[o.key] = Nag(
@@ -314,8 +337,69 @@ object Engine {
     /** Tick-off from the Today list (before or after its nag). */
     fun markDone(ctx: Context, o: Occurrence) = done(ctx, o.key)
 
+    /**
+     * Takes back an answer (a tick-off, "Not today", or a sweep answer). A "Move" also takes
+     * back the extra it created, unless that extra was already answered. The occurrence then
+     * goes back to what it would be without the answer: waiting for its time if that is still
+     * ahead, unanswered (quiet, so it is in the sweep) if it already passed today.
+     */
     fun undo(ctx: Context, key: String) {
-        Store.update { s -> s.copy(records = s.records - key, started = s.started + key) }
+        val now = System.currentTimeMillis()
+        Store.update { s ->
+            val parts = key.split('|')
+            val taskId = parts.getOrNull(0)
+            val day = parts.getOrNull(1)?.toLongOrNull()
+            val minute = parts.getOrNull(2)?.toIntOrNull()
+            if (taskId == null || day == null || minute == null) return@update s.copy(records = s.records - key)
+
+            val old = s.records[key]
+            val records = s.records - key
+            var extras = s.extras
+            var nags = s.nags
+            var started = s.started
+
+            if (old?.outcome == Outcome.MOVED) {
+                val tomorrow = Extra(taskId, day + 1, minute)
+                val made = if (tomorrow in extras) tomorrow else extras
+                    .filter { e ->
+                        val k = occKey(e.taskId, e.day, e.minuteOfDay)
+                        val n = nags[k]
+                        e.taskId == taskId && e.day == day && e.minuteOfDay > minute &&
+                            records[k] == null && (n == null || n.quiet || !n.showing)
+                    }
+                    .minByOrNull { it.minuteOfDay }
+                if (made != null) {
+                    val ek = occKey(made.taskId, made.day, made.minuteOfDay)
+                    if (records[ek] == null) { // already answered: keep it
+                        extras = extras - made
+                        nags = nags - ek
+                        started = started - ek
+                    }
+                }
+            }
+
+            val at = Clock.at(day, minute)
+            val today = Clock.today(now)
+            when {
+                at > now -> {
+                    // Still ahead: step 2 of advance() starts it normally at its time.
+                    started = started - key
+                    nags = nags - key
+                }
+                day == today -> {
+                    started = started + key
+                    val task = s.tasks.firstOrNull { it.id == taskId }
+                    if (task != null && !task.archived) {
+                        nags = nags + (key to Nag(
+                            key = key, taskId = taskId, day = day, minuteOfDay = minute, scheduledAt = at,
+                            level = 0, nextLevel = task.profile.startLevel, nextAt = now, quiet = true,
+                        ))
+                    }
+                }
+                else -> started = started + key
+            }
+            s.copy(records = records, extras = extras, nags = nags, started = started)
+        }
         tick(ctx)
     }
 
@@ -345,6 +429,33 @@ object Engine {
                     }
                 }
             }
+            if (old != null) {
+                val newKey = occKey(t.id, today, t.minuteOfDay)
+                val isExtraAt = { m: Int -> s.extras.any { it.taskId == t.id && it.day == today && it.minuteOfDay == m } }
+                // No longer due today (e.g. days changed): drop today's live nag for it.
+                if (!Rules.isScheduled(t, today) && !isExtraAt(t.minuteOfDay) && records[newKey] == null) {
+                    nags = nags - newKey
+                    started = started - newKey
+                    if (old.minuteOfDay != t.minuteOfDay) {
+                        val oldKey = occKey(t.id, today, old.minuteOfDay)
+                        if (!isExtraAt(old.minuteOfDay) && records[oldKey] == null) {
+                            nags = nags - oldKey
+                            started = started - oldKey
+                        }
+                    }
+                }
+                // Profile changed mid-nag: keep the nag, but within the new profile's levels.
+                val n = nags[newKey]
+                if (old.profile != t.profile && n != null) {
+                    val p = t.profile
+                    nags = nags + (newKey to n.copy(
+                        nextLevel = n.nextLevel.coerceIn(p.startLevel, p.maxLevel),
+                        level = minOf(n.level, p.maxLevel),
+                        snoozesUsed = minOf(n.snoozesUsed, p.ladder.size),
+                        topShows = 0,
+                    ))
+                }
+            }
             s.copy(
                 tasks = if (old != null) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t,
                 nags = nags, started = started, records = records,
@@ -355,9 +466,15 @@ object Engine {
 
     fun archive(ctx: Context, id: String, archived: Boolean) {
         Store.update { s ->
+            // Archiving forgets that today's unanswered occurrences started, so unarchiving
+            // the same day restarts them (quietly if their time is long past).
+            val todayPrefix = "$id|${Clock.today()}|"
             s.copy(
                 tasks = s.tasks.map { if (it.id == id) it.copy(archived = archived) else it },
                 nags = if (archived) s.nags.filterValues { it.taskId != id } else s.nags,
+                started = if (archived) {
+                    s.started.filter { !(it.startsWith(todayPrefix) && s.records[it] == null) }.toSet()
+                } else s.started,
             )
         }
         tick(ctx)
