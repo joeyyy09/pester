@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
@@ -114,16 +115,28 @@ object Alerts {
         } else {
             val names = open.sortedBy { it.scheduledAt }
                 .mapNotNull { n -> s.tasks.firstOrNull { it.id == n.taskId }?.title }
-            val nextBack = open.filter { !it.quiet }.minOfOrNull { it.nextAt }
-            val text = if (nextBack != null) "Back at ${Clock.timeOf(nextBack)} · ${names.joinToString(", ")}"
-            else names.joinToString(", ")
+            val list = names.joinToString(", ")
+            // Only a comeback still on the nag's own day is promised; one paused past midnight
+            // just needs an answer before the day closes.
+            val nextBack = open.filter { !it.quiet && Clock.today(it.nextAt) == it.day }.minOfOrNull { it.nextAt }
+            val pausedPastMidnight = nextBack == null && open.any { !it.quiet }
+            val text = when {
+                nextBack != null -> "Back at ${Clock.timeOf(nextBack)} · $list"
+                pausedPastMidnight -> "Answer before midnight · $list"
+                else -> list
+            }
+            val mode = when {
+                nextBack != null -> TakeoverActivity.MODE_NAG_ALL
+                pausedPastMidnight && open.none { it.quiet } -> TakeoverActivity.MODE_NAG_ALL
+                else -> TakeoverActivity.MODE_SWEEP
+            }
             val n = Notification.Builder(ctx, CH_STATUS)
                 .setSmallIcon(R.drawable.ic_flame)
                 .setContentTitle("${open.size} unanswered")
                 .setContentText(text)
                 .setOngoing(true)
                 .setColor(0xFFFF6B2C.toInt())
-                .setContentIntent(pi(ctx, if (nextBack != null) TakeoverActivity.MODE_NAG_ALL else TakeoverActivity.MODE_SWEEP, 12))
+                .setContentIntent(pi(ctx, mode, 12))
                 .build()
             nm.notify(ID_STATUS, n)
         }
@@ -154,7 +167,9 @@ object Alerts {
         }
         // With "Display over other apps", we may start the takeover directly even while
         // the phone is in use — a real takeover instead of a heads-up banner.
-        if (Settings.canDrawOverlays(ctx)) {
+        // Never during a call: the notification alone waits, and the nag returns at its next time.
+        val callBlocks = (mode == TakeoverActivity.MODE_NAG || mode == TakeoverActivity.MODE_SWEEP) && inCall(ctx)
+        if (!callBlocks && Settings.canDrawOverlays(ctx)) {
             runCatching { ctx.startActivity(takeoverIntent(ctx, mode)) }
         }
     }
@@ -166,11 +181,22 @@ object Alerts {
      */
     private fun channelFor(ctx: Context, mode: String): String {
         if (mode != TakeoverActivity.MODE_NAG && mode != TakeoverActivity.MODE_SWEEP) return CH_NAG
+        // In a call: the silent channel, so nothing rings over the conversation.
+        if (inCall(ctx)) return CH_NAG
         if (Settings.canDrawOverlays(ctx)) return CH_NAG
         val interactive = ctx.getSystemService(PowerManager::class.java)?.isInteractive == true
         val locked = ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
         return if (interactive && !locked) CH_NAG_BANNER else CH_NAG
     }
+
+    /** Audio modes of a ringing or active phone/VoIP call (4-6: call screening and redirects, API 31+/33+). */
+    val CALL_MODES = setOf(
+        AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION, 4, 5, 6,
+    )
+
+    /** A phone or VoIP call is ringing or in progress. */
+    fun inCall(ctx: Context): Boolean =
+        runCatching { ctx.getSystemService(AudioManager::class.java)?.mode in CALL_MODES }.getOrDefault(false)
 
     /** Swiping the takeover notification away counts as ignoring it, like Back on the takeover. */
     private fun dismissIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(

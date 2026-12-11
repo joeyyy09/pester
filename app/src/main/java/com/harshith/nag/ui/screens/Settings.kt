@@ -61,6 +61,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -135,7 +137,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Escalation profiles · set per habit") }
+        item { SectionLabel("Escalation profiles · set per habit", Modifier.semantics { heading() }) }
         Profile.entries.forEach { p ->
             item {
                 val n = s.tasks.count { !it.archived && it.type != TaskType.ONE_OFF && it.profile == p }
@@ -149,7 +151,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Timing") }
+        item { SectionLabel("Timing", Modifier.semantics { heading() }) }
         item {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Quiet hours start", Clock.time(set.quietStart)) { editing = TimeField.QUIET_START }
@@ -164,7 +166,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         }
         item {
             Text(
-                "Reminders 1–2 follow silent mode and Do Not Disturb. Final calls always ring.",
+                "Reminders 1–2 follow silent mode and Do Not Disturb. Final calls always ring. Nags stay quiet during calls and come back after.",
                 style = T.small, modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -174,14 +176,14 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
 
-        item { SectionLabel("Try it") }
+        item { SectionLabel("Try it", Modifier.semantics { heading() }) }
         item {
             PrimaryButton("Send a test nag in 10 s") {
                 Engine.scheduleTest(ctx, 10)
                 Toast.makeText(ctx, testNagMessage(ctx), Toast.LENGTH_LONG).show()
             }
         }
-        item { SectionLabel("Your data") }
+        item { SectionLabel("Your data", Modifier.semantics { heading() }) }
         item {
             Card(padding = PaddingValues(0.dp)) {
                 SettingRow("Export backup", "Save file") {
@@ -211,7 +213,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             )
         }
 
-        item { SectionLabel("About") }
+        item { SectionLabel("About", Modifier.semantics { heading() }) }
         item { AboutCard(onLicenses = { showLicenses = true }) }
         item {
             Text(
@@ -538,7 +540,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
             item {
                 if (first) {
                     Spacer(Modifier.height(24.dp))
-                    Text("Let Pester pester you", style = T.h1)
+                    Text("Let Pester pester you", style = T.h1, modifier = Modifier.semantics { heading() })
                     Text(
                         "Six switches make the takeover work. It takes a minute, and you only do it once.",
                         style = T.small.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
@@ -548,8 +550,17 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
             rows.forEach { r ->
                 item {
                     Card {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
+                        // TalkBack reads "<title>, <why>, Granted" as one stop. Granted rows have no
+                        // button, so the whole row merges; otherwise only the text does and Allow
+                        // stays its own stop. (A merged Column inside a merged Row would split it.)
+                        Row(
+                            if (r.granted) Modifier.semantics(mergeDescendants = true) {} else Modifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier.weight(1f)
+                                    .then(if (r.granted) Modifier else Modifier.semantics(mergeDescendants = true) {}),
+                            ) {
                                 Text(r.title, style = T.body.copy(fontWeight = FontWeight.SemiBold))
                                 Text(r.why, style = T.small)
                             }
