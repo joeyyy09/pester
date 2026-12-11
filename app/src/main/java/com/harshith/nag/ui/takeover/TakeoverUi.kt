@@ -35,6 +35,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,12 +46,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -262,6 +269,33 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
 
 // ---------------------------------------------------------------- nag
 
+/**
+ * Horizontal display-cutout insets for content only (landscape notches/punch-holes).
+ * Applied after navigationBarsPadding, which already consumes the nav bar's sides, so the
+ * two never stack: the cutout only adds whatever the nav bar didn't already cover.
+ */
+private val HorizontalCutout: WindowInsets
+    @Composable get() = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+
+/** Compact lateness for display: "<1 min", "12 min", "2h", "1h 5m". */
+private fun lateText(min: Int): String {
+    if (min < 1) return "<1 min"
+    if (min < 60) return "$min min"
+    val h = min / 60
+    val m = min % 60
+    return if (m == 0) "${h}h" else "${h}h ${m}m"
+}
+
+/** Lateness for screen readers: "1 minute", "2 hours 5 minutes". */
+private fun lateSpoken(min: Int): String {
+    fun unit(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+    if (min < 1) return "less than a minute"
+    if (min < 60) return unit(min, "minute")
+    val h = min / 60
+    val m = min % 60
+    return if (m == 0) unit(h, "hour") else "${unit(h, "hour")} ${unit(m, "minute")}"
+}
+
 @Composable
 private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone: () -> Unit, onMinimise: () -> Unit) {
     val ctx = LocalContext.current
@@ -307,7 +341,7 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
 
         val headerDescription = buildString {
             append("Reminder ${n.level} of ${p.maxLevel}, due ${Clock.time(n.minuteOfDay)}")
-            if (lateMin > 0) append(", $lateMin minutes late")
+            if (lateMin > 0) append(", ${lateSpoken(lateMin)} late")
             if (more > 0) append(", $more more waiting")
         }
         val header: @Composable () -> Unit = {
@@ -318,7 +352,7 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
                         style == 1 -> Text("REMINDER 1 OF ${p.maxLevel}", style = T.label.copy(color = muted, letterSpacing = 1.6.sp))
-                        style < 4 -> Pill("${Rules.ordinal(n.level)} reminder · $lateMin min late", bg = C.Ember, fg = C.Bg)
+                        style < 4 -> Pill("${Rules.ordinal(n.level)} reminder · ${lateText(lateMin)} late", bg = C.Ember, fg = C.Bg)
                         else -> Text("REMINDER ${n.level} OF ${p.maxLevel}", style = T.label.copy(color = fg, fontWeight = FontWeight.Bold))
                     }
                     if (more > 0) Pill("+$more more", bg = if (style == 4) C.Bg else C.S3, fg = if (style == 4) C.Ember else C.Text)
@@ -358,7 +392,7 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
                 )
                 Spacer(Modifier.height(10.dp))
                 val sub = when (style) {
-                    3 -> "Still not done. $lateMin min late."
+                    3 -> "Still not done. ${lateText(lateMin)} late."
                     4 -> "You said ${Clock.time(n.minuteOfDay)}. It's $nowText.\nDo it or say why."
                     else -> when {
                         streak > 0 -> "${Rules.streakUnit(t, streak)} on the line"
@@ -432,10 +466,12 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
             if (style == 4) {
                 val showCount = !(p.maxTopShows == Int.MAX_VALUE || p.maxTopShows <= 1)
                 Row(
-                    Modifier.fillMaxWidth().background(C.Bg).statusBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp)
+                    Modifier.fillMaxWidth().background(C.Bg).statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 24.dp, vertical = 14.dp)
                         .semantics(mergeDescendants = true) {
                             contentDescription = (if (showCount) "Final call, ${n.topShows} of ${p.maxTopShows}" else "Final call") +
-                                ", $lateMin minutes late"
+                                ", ${lateSpoken(lateMin)} late"
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -443,10 +479,13 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
                         if (showCount) "FINAL CALL · ${n.topShows} OF ${p.maxTopShows}" else "FINAL CALL",
                         style = T.label.copy(color = C.Ember, fontWeight = FontWeight.Bold, fontSize = 13.sp), modifier = Modifier.weight(1f),
                     )
-                    Text("$lateMin MIN LATE", style = T.label.copy(color = C.Ember, fontWeight = FontWeight.Bold, fontSize = 13.sp))
+                    Text("${lateText(lateMin).uppercase()} LATE", style = T.label.copy(color = C.Ember, fontWeight = FontWeight.Bold, fontSize = 13.sp))
                 }
             }
+            // navigationBarsPadding already covers the nav bar's horizontal sides (3-button nav in
+            // landscape); the cutout padding after it only adds what the nav bar didn't cover.
             val insets = Modifier.then(if (style < 4) Modifier.statusBarsPadding() else Modifier).navigationBarsPadding()
+                .windowInsetsPadding(HorizontalCutout)
             when {
                 landscape -> Row(
                     Modifier.weight(1f).fillMaxWidth().then(insets).padding(horizontal = 24.dp, vertical = 12.dp),
@@ -707,7 +746,7 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
+            modifier = Modifier.statusBarsPadding().navigationBarsPadding().windowInsetsPadding(HorizontalCutout).verticalScroll(rememberScrollState()).padding(32.dp),
         ) {
             Box(Modifier.size(220.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.fillMaxSize()) {
@@ -791,7 +830,7 @@ private fun SweepScreen(s: AppState, onClose: () -> Unit) {
 
     Column(
         Modifier.fillMaxSize().background(C.Bg).semantics { paneTitle = "Evening sweep" }
-            .statusBarsPadding().navigationBarsPadding()
+            .statusBarsPadding().navigationBarsPadding().windowInsetsPadding(HorizontalCutout)
             .verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -873,7 +912,7 @@ private fun SweptScreen(s: AppState, onFinish: () -> Unit) {
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
+            modifier = Modifier.statusBarsPadding().navigationBarsPadding().windowInsetsPadding(HorizontalCutout).verticalScroll(rememberScrollState()).padding(32.dp),
         ) {
             Box(
                 Modifier.size(96.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value }.clip(CircleShape).background(C.Ember),
@@ -903,7 +942,7 @@ private fun TestNag(onFinish: () -> Unit) {
         }
         Atmosphere(1)
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().windowInsetsPadding(HorizontalCutout)
                 .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
