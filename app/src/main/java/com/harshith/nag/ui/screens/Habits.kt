@@ -74,6 +74,7 @@ import com.harshith.nag.ui.DayDots
 import com.harshith.nag.ui.Flame
 import com.harshith.nag.ui.GhostButton
 import com.harshith.nag.ui.Nav
+import com.harshith.nag.ui.PrimaryButton
 import com.harshith.nag.ui.Screen
 import com.harshith.nag.ui.SectionLabel
 import com.harshith.nag.ui.StatTile
@@ -282,6 +283,22 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
     val (kept, due) = Rules.kept(s, from, today)
     val reasons = Rules.reasons(s)
     val total = reasons.sumOf { it.second }.coerceAtLeast(1)
+    val habits = s.tasks.filter { !it.archived && it.type == TaskType.HABIT }
+    val anyHabitRecords = s.records.keys.any { k ->
+        val id = k.substringBefore('|')
+        s.tasks.any { it.id == id && it.type == TaskType.HABIT }
+    }
+    if (habits.isEmpty() && !anyHabitRecords) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 140.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { Text("Stats", style = T.h1.copy(fontSize = 40.sp)) }
+            item { StatsEmptyCard(nav) }
+        }
+        return
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 140.dp),
@@ -296,14 +313,14 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatTile(if (due == 0) "—" else "${kept * 100 / due}%", range.keptLabel, Modifier.weight(1f))
-                StatTile("${Rules.perfectDays(s, today)}", "Perfect days", Modifier.weight(1f))
+                StatTile("${Rules.perfectDays(s, today)}", "Perfect days · all time", Modifier.weight(1f))
                 StatTile("$kept/$due", range.doneLabel, Modifier.weight(1f))
             }
         }
         item { WeeksCard(s, today) }
         item {
             Card {
-                Text("Why you skip", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                Text("Why you skip · all time", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
                 Spacer(Modifier.height(10.dp))
                 if (reasons.isEmpty()) Text("No skip reasons yet. Good.", style = T.small)
                 reasons.take(4).forEachIndexed { i, (label, n) ->
@@ -311,8 +328,8 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
                 }
             }
         }
-        item { SectionLabel("Habits") }
-        s.tasks.filter { !it.archived && it.type == TaskType.HABIT }.forEach { t ->
+        if (habits.isNotEmpty()) item { SectionLabel("Habits") }
+        habits.forEach { t ->
             item(key = t.id) {
                 val st = Rules.streak(s, t, today)
                 val (k, d) = Rules.kept(s, from, today, t.id)
@@ -329,6 +346,23 @@ fun StatsScreen(s: AppState, now: Long, nav: Nav) {
                 }
             }
         }
+    }
+}
+
+/** Nothing to chart yet: say what will show up here and offer the first step. */
+@Composable
+private fun StatsEmptyCard(nav: Nav) {
+    Card(color = C.S2) {
+        Flame(32.dp)
+        Spacer(Modifier.height(10.dp))
+        Text("No stats yet", style = T.h2)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Add a habit and answer a few nags. Streaks, kept % and weekly bars show up here.",
+            style = T.small.copy(fontSize = 14.sp),
+        )
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton("Add a habit", Modifier.fillMaxWidth()) { nav.go(Screen.Edit(null)) }
     }
 }
 
@@ -402,6 +436,7 @@ fun DetailScreen(s: AppState, now: Long, id: String, nav: Nav) {
                 }
             }
         }
+        if (t.archived) item(key = "archived") { ArchivedCard(t) }
         item {
             Text(t.title, style = T.h1.copy(fontSize = 32.sp))
             Text("${Rules.repeatLabel(t)} at ${Clock.time(t.minuteOfDay)} · ${t.profile.label}", style = T.small.copy(fontSize = 14.sp))
@@ -410,6 +445,25 @@ fun DetailScreen(s: AppState, now: Long, id: String, nav: Nav) {
             item { ReminderCard(s, t, today, nav) }
         } else {
             habitDetail(s, t, today)
+        }
+    }
+}
+
+/** Archived tasks never nag; history stays. One tap brings it back. */
+@Composable
+private fun ArchivedCard(t: Task) {
+    val ctx = LocalContext.current
+    Card(color = C.S2) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Archived", style = T.body.copy(fontWeight = FontWeight.SemiBold))
+                Text("No nags. History is kept.", style = T.small)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        GhostButton("Unarchive", Modifier.fillMaxWidth()) {
+            Engine.archive(ctx, t.id, false)
+            Toast.makeText(ctx, "Unarchived · ${t.title}", Toast.LENGTH_SHORT).show()
         }
     }
 }
@@ -449,9 +503,21 @@ private fun LazyListScope.habitDetail(s: AppState, t: Task, today: Long) {
                     Text("$streak", style = T.h1.copy(fontSize = 48.sp))
                     Text(if (t.repeat == RepeatKind.X_PER_WEEK) "weeks in a row" else "in a row", style = T.small)
                 }
-                Column(horizontalAlignment = Alignment.End) {
+                val isBest = streak == best && best >= 3
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = if (isBest) Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "$best, best streak. Current streak is your best"
+                    } else Modifier,
+                ) {
                     Text("Best", style = T.small)
-                    Text("$best", style = T.h2.copy(fontSize = 24.sp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isBest) {
+                            Flame(12.dp, C.Ember)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text("$best", style = T.h2.copy(fontSize = 24.sp))
+                    }
                 }
             }
         }
