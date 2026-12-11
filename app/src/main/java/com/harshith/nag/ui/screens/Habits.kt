@@ -1,10 +1,16 @@
 package com.harshith.nag.ui.screens
 
+import android.widget.Toast
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,8 +47,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
@@ -50,8 +60,11 @@ import com.harshith.nag.data.Record
 import com.harshith.nag.data.RepeatKind
 import com.harshith.nag.data.Task
 import com.harshith.nag.data.TaskType
+import com.harshith.nag.data.occKey
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Corrections
+import com.harshith.nag.engine.Engine
+import com.harshith.nag.engine.Patterns
 import com.harshith.nag.engine.Rules
 import com.harshith.nag.ui.Bar
 import com.harshith.nag.ui.Card
@@ -67,17 +80,20 @@ import com.harshith.nag.ui.StatTile
 import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // ---- Shared helpers ------------------------------------------------------------------------
 
 private fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
 
-/** A one-off still ahead: later than today, or today and not answered yet. */
+/** A one-off still ahead: later than today, or today and its current time not answered yet (re-armed counts). */
 private fun isUpcoming(s: AppState, t: Task, today: Long): Boolean =
-    t.startDay > today || (t.startDay == today && s.records.keys.none { it.startsWith("${t.id}|${t.startDay}|") })
+    t.startDay > today || (t.startDay == today && s.records[occKey(t.id, t.startDay, t.minuteOfDay)] == null)
 
 /** The most recent answer recorded for a task (by day, then time answered). */
 private fun latestRecord(s: AppState, t: Task): Record? =
@@ -107,8 +123,8 @@ private fun relDay(day: Long, today: Long): String = when (day) {
 @Composable
 fun HabitsScreen(s: AppState, now: Long, nav: Nav) {
     val today = Clock.today(now)
-    var showArchived by remember { mutableStateOf(false) }
-    var showPast by remember { mutableStateOf(false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    var showPast by rememberSaveable { mutableStateOf(false) }
     val active = s.tasks.filter { !it.archived }
     val habits = active.filter { it.type == TaskType.HABIT }.sortedBy { it.minuteOfDay }
     val oneOffs = active.filter { it.type == TaskType.ONE_OFF }
@@ -121,44 +137,68 @@ fun HabitsScreen(s: AppState, now: Long, nav: Nav) {
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
-            Text("Habits", style = T.h1.copy(fontSize = 40.sp))
-            Text(
-                "${plural(habits.size, "habit", "habits")} · ${plural(oneOffs.size, "reminder", "reminders")}" +
-                    if (archived.isNotEmpty()) " · ${archived.size} archived" else "",
-                style = T.small,
-            )
+        item(key = "hdr") {
+            Animated {
+                Column {
+                    Text("Habits", style = T.h1.copy(fontSize = 40.sp))
+                    Text(
+                        "${plural(habits.size, "habit", "habits")} · ${plural(oneOffs.size, "reminder", "reminders")}" +
+                            if (archived.isNotEmpty()) " · ${archived.size} archived" else "",
+                        style = T.small,
+                    )
+                }
+            }
         }
         if (habits.isEmpty() && oneOffs.isEmpty()) {
-            item { EmptyState { nav.go(Screen.Edit(null)) } }
+            item(key = "empty") { Animated { EmptyState { nav.go(Screen.Edit(null)) } } }
         }
-        habits.forEach { t -> item(key = t.id) { HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) } } }
+        habits.forEach { t -> item(key = t.id) { Animated { HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) } } } }
         if (upcomingSorted.isNotEmpty()) {
-            item(key = "label-reminders") { SectionLabel("Reminders") }
+            item(key = "lbl-reminders") { Animated { SectionLabel("Reminders") } }
             upcomingSorted.forEach { t ->
-                item(key = t.id) { ReminderRow(s, t, today, muted = false) { nav.go(Screen.Detail(t.id)) } }
+                item(key = t.id) { Animated { ReminderRow(s, t, today, muted = false) { nav.go(Screen.Detail(t.id)) } } }
             }
         }
         if (pastSorted.isNotEmpty()) {
-            item(key = "toggle-past") {
-                ToggleText(if (showPast) "Hide past reminders" else "Past reminders (${pastSorted.size})") { showPast = !showPast }
+            item(key = "lbl-past") {
+                Animated {
+                    ToggleText(if (showPast) "Hide past reminders" else "Past reminders (${pastSorted.size})") { showPast = !showPast }
+                }
             }
             if (showPast) pastSorted.forEach { t ->
-                item(key = t.id) { ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) } }
+                item(key = t.id) { Animated { ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) } } }
             }
         }
         if (archived.isNotEmpty()) {
-            item(key = "toggle-archived") {
-                ToggleText(if (showArchived) "Hide archived" else "Show archived (${archived.size})") { showArchived = !showArchived }
+            item(key = "lbl-archived") {
+                Animated {
+                    ToggleText(if (showArchived) "Hide archived" else "Show archived (${archived.size})") { showArchived = !showArchived }
+                }
             }
             if (showArchived) archived.forEach { t ->
                 item(key = t.id) {
-                    if (t.type == TaskType.ONE_OFF) ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) }
-                    else HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) }
+                    Animated {
+                        if (t.type == TaskType.ONE_OFF) ReminderRow(s, t, today, muted = true) { nav.go(Screen.Detail(t.id)) }
+                        else HabitRow(s, t, today) { nav.go(Screen.Detail(t.id)) }
+                    }
                 }
             }
         }
     }
+}
+
+/** List item root that fades in/out and glides when rows move (archive, toggles, time changes). */
+@Composable
+private fun LazyItemScope.Animated(content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .animateItem(
+                fadeInSpec = tween(220),
+                placementSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                fadeOutSpec = tween(160),
+            ),
+    ) { content() }
 }
 
 @Composable
@@ -393,7 +433,7 @@ private fun ReminderCard(s: AppState, t: Task, today: Long, nav: Nav) {
             Text("Reason: $it", style = T.small)
         }
         Spacer(Modifier.height(14.dp))
-        GhostButton("Remind me again", Modifier.fillMaxWidth()) { nav.go(Screen.Edit(t.id)) }
+        GhostButton(if (upcoming) "Change time or day" else "Remind me again", Modifier.fillMaxWidth()) { nav.go(Screen.Edit(t.id)) }
     }
 }
 
@@ -429,6 +469,7 @@ private fun LazyListScope.habitDetail(s: AppState, t: Task, today: Long) {
         }
     }
     item { Heatmap(s, t, today) }
+    patternsFor(s, t, today)?.let { p -> item(key = "patterns") { PatternsCard(t, p) } }
     item {
         val reasons = Rules.reasons(s, t.id)
         val total = reasons.sumOf { it.second }.coerceAtLeast(1)
@@ -443,6 +484,95 @@ private fun LazyListScope.habitDetail(s: AppState, t: Task, today: Long) {
     }
 }
 
+// ---- Patterns -------------------------------------------------------------------------------
+
+private const val PATTERN_DAYS = 60
+
+/** What the last [PATTERN_DAYS] days say about a habit. Null fields = not enough signal. */
+private data class HabitPatterns(
+    /** Median minutes done after (+) / before (-) the nag. */
+    val medianOffset: Int?,
+    /** ISO weekday that slips most, with (missed, answered) on it. */
+    val slipDay: Int?,
+    val slipMissed: Int,
+    val slipTotal: Int,
+)
+
+/** Null when neither the timing nor the weekday line has anything worth saying. */
+private fun patternsFor(s: AppState, t: Task, today: Long): HabitPatterns? {
+    if (t.type != TaskType.HABIT) return null
+    val from = today - PATTERN_DAYS
+    val to = today - 1
+    val median = Patterns.timing(s, t, from, to)?.first
+    var slip: Pair<Int, Pair<Int, Int>>? = null
+    if (t.repeat != RepeatKind.X_PER_WEEK) {
+        val byDay = Patterns.missByWeekday(s, t, from, to)
+        val allMissed = byDay.values.sumOf { it.first }
+        val allTotal = byDay.values.sumOf { it.second }
+        if (allTotal > 0) {
+            val overall = allMissed.toDouble() / allTotal
+            slip = byDay.entries
+                .filter { (_, kd) ->
+                    val (k, d) = kd
+                    val rate = k.toDouble() / d
+                    d >= 3 && rate >= 0.4 && rate >= 2 * overall
+                }
+                .maxWithOrNull(compareBy<Map.Entry<Int, Pair<Int, Int>>> { it.value.first.toDouble() / it.value.second }.thenBy { it.value.first })
+                ?.let { it.key to it.value }
+        }
+    }
+    if (median == null && slip == null) return null
+    return HabitPatterns(median, slip?.first, slip?.second?.first ?: 0, slip?.second?.second ?: 0)
+}
+
+private fun wrapMinute(m: Int): Int = ((m % 1440) + 1440) % 1440
+
+@Composable
+private fun PatternsCard(t: Task, p: HabitPatterns) {
+    val ctx = LocalContext.current
+    val emphasis = SpanStyle(color = C.Ember, fontWeight = FontWeight.SemiBold)
+    Card {
+        Text("Patterns · $PATTERN_DAYS days", style = T.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+        Spacer(Modifier.height(10.dp))
+        p.medianOffset?.let { median ->
+            val usual = Clock.time(wrapMinute(t.minuteOfDay + median))
+            val line = when {
+                abs(median) <= 5 -> buildAnnotatedString {
+                    append("Usually done ")
+                    withStyle(emphasis) { append("right on time") }
+                }
+                else -> buildAnnotatedString {
+                    append("Usually done ")
+                    withStyle(emphasis) { append(usual) }
+                    append(" · ${abs(median)} min ${if (median > 0) "after" else "before"} the nag")
+                }
+            }
+            Text(line, style = T.small)
+            val target = (((t.minuteOfDay + median) / 5.0).roundToInt() * 5).coerceIn(0, 1435)
+            if (median >= 20 && !t.archived && target != t.minuteOfDay) {
+                val label = Clock.time(target)
+                Spacer(Modifier.height(10.dp))
+                GhostButton("Move to $label", Modifier.fillMaxWidth()) {
+                    Engine.save(ctx, t.copy(minuteOfDay = target))
+                    Toast.makeText(ctx, "Moved to $label", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        p.slipDay?.let { dow ->
+            if (p.medianOffset != null) Spacer(Modifier.height(8.dp))
+            val name = DayOfWeek.of(dow).getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH) + "s"
+            Text(
+                buildAnnotatedString {
+                    append("Slips most on ")
+                    withStyle(emphasis) { append(name) }
+                    append(": ${p.slipMissed} of ${p.slipTotal} missed")
+                },
+                style = T.small,
+            )
+        }
+    }
+}
+
 // ---- Heatmap + past-day fixes --------------------------------------------------------------
 
 /** The record a fix on [day] would touch — same key choice as [Corrections.setRecord]. */
@@ -453,6 +583,17 @@ private fun recordForFix(s: AppState, t: Task, day: Long): Record? {
     return key?.let { s.records[it] }
 }
 
+/** Spoken state of a heatmap cell. */
+private fun cellLabel(c: Rules.Cell): String = when (c) {
+    Rules.Cell.DONE -> "Done"
+    Rules.Cell.LATE -> "Done late"
+    Rules.Cell.SKIPPED -> "Skipped"
+    Rules.Cell.MISSED -> "Missed"
+    Rules.Cell.NONE -> "Not due"
+    Rules.Cell.PENDING -> "Today"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Heatmap(s: AppState, t: Task, today: Long) {
     val weeks = 15
@@ -484,14 +625,19 @@ private fun Heatmap(s: AppState, t: Task, today: Long) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         (0 until 7).forEach { i ->
                             val day = start + w * 7 + i
-                            when {
-                                day > today -> Box(Modifier.size(14.dp))
-                                fixable(day) -> Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable(onClickLabel = "Fix ${Clock.shortDay(day)}", role = Role.Button) { fixing = day },
-                                ) { CellBox(Rules.cell(s, t, day, today), 14.dp, 4.dp) }
-                                else -> CellBox(Rules.cell(s, t, day, today), 14.dp, 4.dp)
+                            if (day > today) {
+                                Box(Modifier.size(14.dp))
+                            } else {
+                                val cell = Rules.cell(s, t, day, today)
+                                val description = "${Clock.shortDay(day)}: ${cellLabel(cell)}"
+                                val base = Modifier.semantics { contentDescription = description }
+                                Box(
+                                    if (fixable(day)) {
+                                        base
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable(onClickLabel = "Fix ${Clock.shortDay(day)}", role = Role.Button) { fixing = day }
+                                    } else base,
+                                ) { CellBox(cell, 14.dp, 4.dp) }
                             }
                         }
                     }
@@ -499,7 +645,7 @@ private fun Heatmap(s: AppState, t: Task, today: Long) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Legend(Rules.Cell.DONE, "Done"); Legend(Rules.Cell.LATE, "Late"); Legend(Rules.Cell.SKIPPED, "Skip")
             Legend(Rules.Cell.MISSED, "Missed"); Legend(Rules.Cell.PENDING, "Today")
         }
