@@ -6,6 +6,7 @@ import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -53,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +82,7 @@ import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
 import com.harshith.nag.ui.takeover.Sounder
+import java.time.LocalDate
 
 private enum class TimeField { QUIET_START, QUIET_END, SWEEP }
 
@@ -91,10 +94,21 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
     val ok = perms.count { it.granted }
     var editing by remember { mutableStateOf<TimeField?>(null) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
-    var showLicenses by remember { mutableStateOf(false) }
+    var showLicenses by rememberSaveable { mutableStateOf(false) }
     val set = s.settings
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri
+    }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val saved = runCatching {
+            ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Store.exportJson().toByteArray()) }
+        }
+        Toast.makeText(
+            ctx,
+            if (saved.isSuccess) "Backup saved" else "Couldn't save the backup",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     LazyColumn(
@@ -170,7 +184,10 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         item { SectionLabel("Your data") }
         item {
             Card(padding = PaddingValues(0.dp)) {
-                SettingRow("Export backup", "Share JSON") {
+                SettingRow("Export backup", "Save file") {
+                    exportLauncher.launch("pester-backup-${LocalDate.now()}.json")
+                }
+                SettingRow("Share backup", "Send JSON") {
                     val send = Intent(Intent.ACTION_SEND).setType("application/json")
                         .putExtra(Intent.EXTRA_SUBJECT, "Pester backup")
                         .putExtra(Intent.EXTRA_TEXT, Store.exportJson())
@@ -180,6 +197,12 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                     importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                 }
             }
+        }
+        item {
+            Text(
+                "Save a file now and then. Import reads that file back.",
+                style = T.small, modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
         item {
             Text(
@@ -365,7 +388,56 @@ data class PermRow(
     val helpText: String? = null,
     val helpLabel: String? = null,
     val helpAction: ((Context) -> Unit)? = null,
+    /** Missing this one means nags can't take over at all; Today shows a banner for it. */
+    val critical: Boolean = false,
+    /** Shown instead of "Granted"/"Confirmed" when the row is satisfied without user action. */
+    val grantedLabel: String? = null,
 )
+
+/** Phone makers whose ROMs block apps from starting after reboot unless the user allows it. */
+private val AUTOSTART_RESTRICTED = setOf(
+    "xiaomi", "redmi", "poco", "oppo", "realme", "oneplus", "vivo", "iqoo",
+    "huawei", "honor", "samsung", "asus", "letv", "meizu",
+)
+
+/** OEM autostart / background-start screens, tried in order. Most only exist on one ROM family. */
+private val AUTOSTART_SCREENS = listOf(
+    "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+    "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+    "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+    "com.oplus.safecenter" to "com.oplus.safecenter.permission.startup.StartupAppListActivity",
+    "com.oneplus.security" to "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
+    "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+    "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+    "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+    "com.samsung.android.lool" to "com.samsung.android.sm.battery.ui.BatteryActivity",
+)
+
+private fun autostartWhy(maker: String): String = when (maker) {
+    "xiaomi", "redmi", "poco" -> "On Xiaomi: Autostart → turn on Pester"
+    "oppo", "realme" -> "On Oppo / Realme: Startup manager → allow Pester to auto-launch"
+    "oneplus" -> "On OnePlus: Auto-launch → turn on Pester"
+    "vivo", "iqoo" -> "On Vivo: Background startup → allow Pester"
+    "huawei", "honor" -> "On Huawei / Honor: App launch → set Pester to Manage manually, all on"
+    "samsung" -> "On Samsung: Battery → Never sleeping apps → add Pester"
+    else -> "Your phone may block apps after reboot. Allow Pester to start on its own in its battery or autostart settings."
+}
+
+private fun openAutostartSettings(ctx: Context) {
+    val opened = AUTOSTART_SCREENS.any { (pkg, cls) ->
+        runCatching {
+            ctx.startActivity(Intent().setComponent(ComponentName(pkg, cls)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
+    if (!opened) {
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
 
 fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
     val pkg = Uri.parse("package:${ctx.packageName}")
@@ -385,6 +457,7 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
         if (canNotify && !channelOk) "The Takeovers channel is turned down. Set it to make sound and pop on screen."
         else "Needed to show the takeover over your lock screen",
         canNotify && channelOk,
+        critical = true,
         action = if (!canNotify) {
             open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
         } else {
@@ -397,11 +470,13 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
     )
     rows += PermRow(
         "Exact alarms", "So nags fire on the minute, even in Doze", Engine.canExact(am),
+        critical = true,
         action = if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)) else { _: Context -> },
     )
     rows += PermRow(
         "Full-screen alerts", "Lets the nag wake the screen like a call",
         if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true,
+        critical = true,
         action = if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) else { _: Context -> },
     )
     val overlay = Settings.canDrawOverlays(ctx)
@@ -420,11 +495,20 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
         pm.isIgnoringBatteryOptimizations(ctx.packageName),
         action = open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)),
     )
-    rows += PermRow(
-        "Autostart", "Some phones (Xiaomi, Oppo, Vivo, OnePlus) block apps after reboot. Allow it in App info if yours does.",
-        autostartConfirmed, confirmedOnly = true,
-        action = open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)),
-    )
+    val maker = Build.MANUFACTURER.orEmpty().lowercase()
+    rows += if (maker in AUTOSTART_RESTRICTED) {
+        PermRow(
+            "Autostart", autostartWhy(maker),
+            autostartConfirmed, confirmedOnly = true,
+            action = ::openAutostartSettings,
+        )
+    } else {
+        PermRow(
+            "Autostart", "Stock Android lets Pester restart its alarms after a reboot on its own.",
+            granted = true, grantedLabel = "Not needed on this phone",
+            action = { _: Context -> },
+        )
+    }
     return rows
 }
 
@@ -474,7 +558,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Filled.Check, null, tint = C.Ember, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (r.confirmedOnly) "Confirmed" else "Granted", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
+                                    Text(r.grantedLabel ?: if (r.confirmedOnly) "Confirmed" else "Granted", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
                                 }
                             } else {
                                 Box(
@@ -503,14 +587,14 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                                 )
                             }
                         }
-                        if (r.confirmedOnly) {
+                        if (r.confirmedOnly && r.grantedLabel == null) {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 if (r.granted) "Undo confirmation" else "I've checked this",
                                 style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
                                     Engine.updateSettings(ctx) { it.copy(autostartConfirmed = !r.granted) }
-                                }.padding(vertical = 6.dp),
+                                }.heightIn(min = 44.dp).padding(vertical = 12.dp),
                             )
                         }
                     }

@@ -9,6 +9,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -35,11 +36,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -48,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +63,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -101,9 +109,16 @@ private fun View.rejectHaptic() {
     performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.CLOCK_TICK)
 }
 
-/** First unanswered occurrence in the next two weeks, for the "Nothing due today" card. */
+/** Item placement/fade animation shared by every Today row so the list reflows instead of jumping. */
+private fun LazyItemScope.rowAnim(fadeIn: Boolean = true): Modifier = Modifier.animateItem(
+    fadeInSpec = if (fadeIn) tween(220) else null,
+    placementSpec = spring(0.85f, Spring.StiffnessMediumLow),
+    fadeOutSpec = tween(160),
+)
+
+/** First unanswered occurrence in the next month (covers monthly habits), for the "Nothing due today" card. */
 private fun nextOccurrence(s: AppState, today: Long): Occurrence? {
-    for (d in today + 1..today + 14) {
+    for (d in today + 1..today + 31) {
         Rules.occurrences(s, d).firstOrNull { s.records[it.key] == null }?.let { return it }
     }
     return null
@@ -112,6 +127,7 @@ private fun nextOccurrence(s: AppState, today: Long): Occurrence? {
 @Composable
 fun TodayScreen(s: AppState, now: Long, nav: Nav) {
     val view = LocalView.current
+    val ctx = LocalContext.current
     val today = Clock.today(now)
     val minute = Clock.minuteNow(now)
     val occ = Rules.occurrences(s, today)
@@ -138,10 +154,14 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
     val later = upcoming.filter { it != upNext && it.o.minuteOfDay >= minute }
     val finished = rows.filter { it.status == Status.DONE || it.status == Status.ANSWERED }
     val allClear = rows.isNotEmpty() && rows.all { it.status == Status.DONE || it.status == Status.ANSWERED }
-    var showDone by remember { mutableStateOf(false) }
+    var showDone by rememberSaveable { mutableStateOf(false) }
     var sheetFor by remember { mutableStateOf<Item?>(null) }
     var sheetOpen by remember { mutableStateOf(false) }
     val openSheet: (Item) -> Unit = { sheetFor = it }
+    // Read-only check of the permissions a takeover can't work without. Re-checked each tick.
+    val broken = remember(now, s.settings.autostartConfirmed) {
+        permissionRows(ctx, s.settings.autostartConfirmed).filter { it.critical && !it.granted }
+    }
 
     // "All clear" haptic + entrance animation only when it happens live, never on first composition.
     var prevClear by remember { mutableStateOf(allClear) }
@@ -157,8 +177,8 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 180.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Row(verticalAlignment = Alignment.Bottom) {
+            item(key = "hdr") {
+                Row(rowAnim(), verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
                         Text(Clock.dayLabel(today), style = T.small)
                         Text("Today", style = T.h1.copy(fontSize = 40.sp))
@@ -176,25 +196,47 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
             }
 
             if (s.tasks.none { !it.archived }) {
-                item { EmptyState { nav.go(Screen.Edit(null)) } }
+                item(key = "empty") { Box(rowAnim()) { EmptyState { nav.go(Screen.Edit(null)) } } }
                 return@LazyColumn
             }
 
+            if (broken.isNotEmpty()) {
+                item(key = "permBanner") {
+                    Card(
+                        modifier = rowAnim().semantics {
+                            role = Role.Button
+                            onClick(label = "Fix permissions") { nav.go(Screen.Permissions); true }
+                        },
+                        onClick = { nav.go(Screen.Permissions) },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Warning, null, tint = C.Ember, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Nags can't take over", style = T.body.copy(fontWeight = FontWeight.SemiBold))
+                                Text(broken.joinToString(" · ") { it.title } + " is off", style = T.small)
+                            }
+                            Icon(Icons.Filled.KeyboardArrowRight, null, tint = C.Muted)
+                        }
+                    }
+                }
+            }
+
             if (rows.isEmpty()) {
-                item {
+                item(key = "nothingDue") {
                     val next = nextOccurrence(s, today)
-                    Card(color = C.S2) {
+                    Card(rowAnim(), color = C.S2) {
                         Text("Nothing due today", style = T.h2)
                         Text(
                             if (next != null) "Next: ${next.task.title} · ${Clock.shortDay(next.day)} at ${Clock.time(next.minuteOfDay)}"
-                            else "Nothing scheduled in the next two weeks",
+                            else "Nothing scheduled in the next month",
                             style = T.small.copy(fontSize = 14.sp),
                         )
                     }
                 }
             } else {
-                item {
-                    Card(padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                item(key = "progress") {
+                    Card(rowAnim(), padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
                         Row(Modifier.fillMaxWidth()) {
                             Text("$doneCount of ${rows.size} done", style = T.body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
                             Text(
@@ -215,6 +257,7 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                     vis.targetState = true
                     AnimatedVisibility(
                         visibleState = vis,
+                        modifier = rowAnim(fadeIn = false),
                         enter = fadeIn() + scaleIn(spring(dampingRatio = 0.6f), initialScale = 0.92f),
                     ) {
                         Card(color = C.S2) {
@@ -230,43 +273,53 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
             }
 
             if (now_.isNotEmpty() || upNext != null) {
-                item { SectionLabel("Now / up next") }
+                item(key = "lbl-now") { Box(rowAnim()) { SectionLabel("Now / up next") } }
                 now_.forEach { r ->
-                    item(key = r.o.key) { NaggingRow(s, r, now, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                    item(key = r.o.key) {
+                        Box(rowAnim()) { NaggingRow(s, r, now, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                    }
                 }
                 if (upNext != null) item(key = upNext.o.key) {
-                    UpNextCard(s, upNext, now, onNotToday = { openSheet(upNext) }) { nav.go(Screen.Detail(upNext.o.task.id)) }
+                    Box(rowAnim()) {
+                        UpNextCard(s, upNext, now, onNotToday = { openSheet(upNext) }) { nav.go(Screen.Detail(upNext.o.task.id)) }
+                    }
                 }
             }
             if (passed.isNotEmpty()) {
-                item { SectionLabel("Earlier · not nagged") }
+                item(key = "lbl-earlier") { Box(rowAnim()) { SectionLabel("Earlier · not nagged") } }
                 passed.forEach { r ->
                     item(key = r.o.key) {
-                        TaskRow(
-                            s, r, today,
-                            metaOverride = "${Clock.time(r.o.minuteOfDay)} · added after its time — tick it if you did it",
-                            onLongPress = { openSheet(r) },
-                        ) { nav.go(Screen.Detail(r.o.task.id)) }
+                        Box(rowAnim()) {
+                            TaskRow(
+                                s, r, today,
+                                metaOverride = "${Clock.time(r.o.minuteOfDay)} · added after its time — tick it if you did it",
+                                onLongPress = { openSheet(r) },
+                            ) { nav.go(Screen.Detail(r.o.task.id)) }
+                        }
                     }
                 }
             }
             if (later.isNotEmpty()) {
-                item { SectionLabel("Later today") }
+                item(key = "lbl-later") { Box(rowAnim()) { SectionLabel("Later today") } }
                 later.forEach { r ->
-                    item(key = r.o.key) { TaskRow(s, r, today, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                    item(key = r.o.key) {
+                        Box(rowAnim()) { TaskRow(s, r, today, onLongPress = { openSheet(r) }) { nav.go(Screen.Detail(r.o.task.id)) } }
+                    }
                 }
             }
             if (finished.isNotEmpty()) {
-                item {
+                item(key = "lbl-done-toggle") {
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { showDone = !showDone }.padding(vertical = 8.dp),
+                        rowAnim().fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { showDone = !showDone }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Done · ${finished.size}", style = T.small, modifier = Modifier.weight(1f))
                         Text(if (showDone) "Hide" else "Show", style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold))
                     }
                 }
-                if (showDone) finished.forEach { r -> item(key = r.o.key) { TaskRow(s, r, today) { nav.go(Screen.Detail(r.o.task.id)) } } }
+                if (showDone) finished.forEach { r ->
+                    item(key = r.o.key) { Box(rowAnim()) { TaskRow(s, r, today) { nav.go(Screen.Detail(r.o.task.id)) } } }
+                }
             }
         }
 
