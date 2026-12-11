@@ -8,10 +8,13 @@ import com.harshith.nag.data.Store
 /** The only entry point the system wakes us through. Does its work in a few ms and exits. */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        Store.init(context.applicationContext)
-        when (intent.action) {
-            ACTION_TEST -> Alerts.showTest(context)
-            else -> Engine.tick(context)
+        // A throw here would kill the process mid-alarm; tick() re-arms on its own failures.
+        runCatching {
+            Store.init(context.applicationContext)
+            when (intent.action) {
+                ACTION_TEST -> Alerts.showTest(context)
+                else -> Engine.tick(context)
+            }
         }
     }
 
@@ -29,6 +32,7 @@ class BootReceiver : BroadcastReceiver() {
         // credential-protected storage, so wait for the normal BOOT_COMPLETED.
         if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) return
         Store.init(context.applicationContext)
-        Engine.tick(context)
+        // The takeover notification didn't survive the reboot: put an open one back up.
+        Engine.tick(context, repost = true)
     }
 }

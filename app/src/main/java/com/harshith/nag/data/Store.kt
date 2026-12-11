@@ -1,6 +1,8 @@
 package com.harshith.nag.data
 
 import android.content.Context
+import android.util.AtomicFile
+import com.harshith.nag.engine.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -9,45 +11,118 @@ import java.io.File
 
 /**
  * Tiny JSON-file store. The whole app state is a few KB, so it is kept in memory,
- * exposed as a StateFlow, and written atomically on every change.
+ * exposed as a StateFlow, and written durably (AtomicFile: fsync + backup) on every change.
+ * Once per day a last-good copy is kept too, so a damaged file can be recovered.
  */
 object Store {
-    private lateinit var file: File
+    private const val FILE = "nag.json"
+    private const val LAST_GOOD = "nag.lastgood.json"
+    private const val CORRUPT_PREFIX = "nag.corrupt-"
+    private const val KEEP_CORRUPT = 3
+
+    private lateinit var main: AtomicFile
+    private lateinit var lastGood: AtomicFile
     private val lock = Any()
     private val _state = MutableStateFlow(AppState())
     val state: StateFlow<AppState> get() = _state
 
+    /** True when the last save failed: the next update saves even if nothing changed. */
+    private var dirty = false
+
+    /** closedThroughDay of the last-good snapshot on disk. */
+    private var lastGoodDay: Long? = null
+
+    /** Set when the data file couldn't be read at start-up; shown once by the UI. */
+    @Volatile
+    var recoveryNote: String? = null
+        private set
+
+    fun clearRecoveryNote() { recoveryNote = null }
+
     fun init(context: Context) {
         synchronized(lock) {
-            if (::file.isInitialized) return
-            file = File(context.filesDir, "nag.json")
-            _state.value = try {
-                if (file.exists()) decode(JSONObject(file.readText())) else AppState()
-            } catch (e: Exception) {
-                // Keep a copy of an unreadable file rather than silently losing it.
-                runCatching { file.copyTo(File(context.filesDir, "nag.corrupt.json"), overwrite = true) }
+            if (::main.isInitialized) return
+            val dir = context.filesDir
+            main = AtomicFile(File(dir, FILE))
+            lastGood = AtomicFile(File(dir, LAST_GOOD))
+            _state.value = load(dir)
+        }
+    }
+
+    private fun load(dir: File): AppState {
+        val base = main.baseFile
+        if (!base.exists() && !File(base.path + ".bak").exists()) {
+            lastGoodDay = runCatching { readJson(lastGood).optLong("closed", Long.MIN_VALUE) }.getOrNull()
+            return AppState()
+        }
+        return try {
+            decode(readJson(main)).also {
+                lastGoodDay = runCatching { readJson(lastGood).optLong("closed", Long.MIN_VALUE) }.getOrNull()
+            }
+        } catch (e: Exception) {
+            // Keep a copy of the unreadable file rather than silently losing it.
+            runCatching { base.copyTo(File(dir, "$CORRUPT_PREFIX${System.currentTimeMillis()}.json"), overwrite = true) }
+            runCatching { pruneCorrupt(dir) }
+            val restored = runCatching { decode(readJson(lastGood)) }.getOrNull()
+            if (restored != null) {
+                lastGoodDay = restored.closedThroughDay
+                val day = Clock.shortDay(Clock.today(lastGood.baseFile.lastModified()))
+                recoveryNote = "Your data file was damaged. Pester restored the copy from $day."
+                restored
+            } else {
+                recoveryNote = "Your data file couldn't be read. A copy was kept and Pester started fresh."
                 AppState()
             }
         }
     }
 
+    private fun readJson(f: AtomicFile): JSONObject = JSONObject(String(f.readFully(), Charsets.UTF_8))
+
+    private fun pruneCorrupt(dir: File) {
+        dir.listFiles { _, name -> name.startsWith(CORRUPT_PREFIX) && name.endsWith(".json") }
+            ?.sortedByDescending { it.name.removePrefix(CORRUPT_PREFIX).removeSuffix(".json").toLongOrNull() ?: 0L }
+            ?.drop(KEEP_CORRUPT)
+            ?.forEach { it.delete() }
+    }
+
     fun get(): AppState = _state.value
 
     fun update(block: (AppState) -> AppState): AppState = synchronized(lock) {
-        val next = block(_state.value)
-        if (next != _state.value) {
+        val cur = _state.value
+        val next = block(cur)
+        if (next != cur || dirty) {
             _state.value = next
-            save(next)
+            // A failed write keeps the in-memory state; the next update retries it.
+            dirty = try {
+                save(next)
+                false
+            } catch (e: Exception) {
+                true
+            }
         }
         next
     }
 
     private fun save(s: AppState) {
-        val tmp = File(file.parentFile, "nag.json.tmp")
-        tmp.writeText(encode(s).toString())
-        if (!tmp.renameTo(file)) {
-            file.writeText(tmp.readText())
-            tmp.delete()
+        val bytes = encode(s).toString().toByteArray(Charsets.UTF_8)
+        write(main, bytes)
+        // A new day was closed out: refresh the last-good snapshot (at most about once a day).
+        if (s.closedThroughDay != lastGoodDay) {
+            runCatching {
+                write(lastGood, bytes)
+                lastGoodDay = s.closedThroughDay
+            }
+        }
+    }
+
+    private fun write(f: AtomicFile, bytes: ByteArray) {
+        val out = f.startWrite()
+        try {
+            out.write(bytes)
+            f.finishWrite(out)
+        } catch (e: Exception) {
+            f.failWrite(out)
+            throw e
         }
     }
 
@@ -112,49 +187,61 @@ object Store {
         put("top", n.topShows); put("quiet", n.quiet); put("show", n.showing)
     }
 
+    /** Tolerant: one malformed entry is dropped instead of failing the whole file. */
     private fun decode(o: JSONObject): AppState {
-        val tasks = o.optJSONArray("tasks").objects().map { t ->
-            Task(
-                id = t.getString("id"),
-                title = t.getString("title"),
-                type = enumOr(t.optString("type"), TaskType.HABIT),
-                repeat = enumOr(t.optString("repeat"), RepeatKind.DAILY),
-                days = t.optJSONArray("days").ints().toSet(),
-                everyN = t.optInt("n", 2),
-                perWeek = t.optInt("x", 3),
-                minuteOfDay = t.getInt("min"),
-                profile = enumOr(t.optString("profile"), Profile.STANDARD),
-                startDay = t.getLong("start"),
-                archived = t.optBoolean("archived"),
-                createdAt = t.optLong("created"),
-            )
+        val tasks = o.optJSONArray("tasks").objects().mapNotNull { t ->
+            runCatching {
+                Task(
+                    id = t.getString("id"),
+                    title = t.getString("title"),
+                    type = enumOr(t.optString("type"), TaskType.HABIT),
+                    repeat = enumOr(t.optString("repeat"), RepeatKind.DAILY),
+                    days = t.optJSONArray("days").ints().filter { it in 1..7 }.toSet(),
+                    everyN = t.optInt("n", 2).coerceAtLeast(1),
+                    perWeek = t.optInt("x", 3).coerceIn(1, 7),
+                    minuteOfDay = t.getInt("min").coerceIn(0, 1439),
+                    profile = enumOr(t.optString("profile"), Profile.STANDARD),
+                    startDay = t.getLong("start"),
+                    archived = t.optBoolean("archived"),
+                    createdAt = t.optLong("created"),
+                )
+            }.getOrNull()
         }
-        val extras = o.optJSONArray("extras").objects().map { Extra(it.getString("t"), it.getLong("d"), it.getInt("m")) }
+        val extras = o.optJSONArray("extras").objects().mapNotNull {
+            runCatching { Extra(it.getString("t"), it.getLong("d"), it.getInt("m").coerceIn(0, 1439)) }.getOrNull()
+        }
         val records = mutableMapOf<String, Record>()
         o.optJSONObject("records")?.let { r ->
             r.keys().forEach { k ->
-                val x = r.getJSONObject(k)
-                records[k] = Record(
-                    enumOr(x.optString("o"), Outcome.DONE),
-                    if (x.isNull("r")) null else x.optString("r"),
-                    x.optLong("at"),
-                )
+                runCatching {
+                    val x = r.getJSONObject(k)
+                    records[k] = Record(
+                        enumOr(x.optString("o"), Outcome.DONE),
+                        if (x.isNull("r")) null else x.optString("r"),
+                        x.optLong("at"),
+                    )
+                }
             }
         }
-        val nags = o.optJSONArray("nags").objects().map { n ->
-            Nag(
-                key = n.getString("key"), taskId = n.getString("t"), day = n.getLong("d"), minuteOfDay = n.getInt("m"),
-                scheduledAt = n.getLong("at"), level = n.optInt("lvl"), nextLevel = n.optInt("next", 1),
-                nextAt = n.getLong("nextAt"), snoozesUsed = n.optInt("snz"), topShows = n.optInt("top"),
-                quiet = n.optBoolean("quiet"), showing = n.optBoolean("show"),
-            )
+        val nags = o.optJSONArray("nags").objects().mapNotNull { n ->
+            runCatching {
+                Nag(
+                    key = n.getString("key"), taskId = n.getString("t"), day = n.getLong("d"),
+                    minuteOfDay = n.getInt("m").coerceIn(0, 1439),
+                    scheduledAt = n.getLong("at"), level = n.optInt("lvl"), nextLevel = n.optInt("next", 1),
+                    nextAt = n.getLong("nextAt"), snoozesUsed = n.optInt("snz"), topShows = n.optInt("top"),
+                    quiet = n.optBoolean("quiet"), showing = n.optBoolean("show"),
+                )
+            }.getOrNull()
         }.associateBy { it.key }
         val started = o.optJSONArray("started").strings().toSet()
         val so = o.optJSONObject("settings") ?: JSONObject()
         val d = Settings()
         val settings = Settings(
-            quietStart = so.optInt("qs", d.quietStart), quietEnd = so.optInt("qe", d.quietEnd),
-            sweepMinute = so.optInt("sw", d.sweepMinute), weeklySkips = so.optInt("skips", d.weeklySkips),
+            quietStart = so.optInt("qs", d.quietStart).coerceIn(0, 1439),
+            quietEnd = so.optInt("qe", d.quietEnd).coerceIn(0, 1439),
+            sweepMinute = so.optInt("sw", d.sweepMinute).coerceIn(0, 1439),
+            weeklySkips = so.optInt("skips", d.weeklySkips).coerceIn(0, 7),
             autostartConfirmed = so.optBoolean("auto"), onboarded = so.optBoolean("onb"),
         )
         return AppState(
@@ -169,11 +256,11 @@ object Store {
         runCatching { enumValueOf<E>(name ?: "") }.getOrDefault(fallback)
 
     private fun JSONArray?.objects(): List<JSONObject> =
-        if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
+        if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
     private fun JSONArray?.ints(): List<Int> =
-        if (this == null) emptyList() else (0 until length()).map { getInt(it) }
+        if (this == null) emptyList() else (0 until length()).mapNotNull { runCatching { getInt(it) }.getOrNull() }
 
     private fun JSONArray?.strings(): List<String> =
-        if (this == null) emptyList() else (0 until length()).map { getString(it) }
+        if (this == null) emptyList() else (0 until length()).mapNotNull { runCatching { getString(it) }.getOrNull() }
 }
