@@ -203,6 +203,25 @@ object Rules {
         return best
     }
 
+    /**
+     * Best of the *finished* runs: like [bestStreak] but the trailing still-open run is not counted.
+     * Used before marking done to tell whether this answer beats the old record. 0 for one-offs and X-a-week.
+     */
+    fun priorBest(s: AppState, t: Task): Int {
+        if (t.type == TaskType.ONE_OFF || t.repeat == RepeatKind.X_PER_WEEK) return 0
+        val recs = s.records.entries.mapNotNull { (k, r) ->
+            val p = k.split('|')
+            if (p.size == 3 && p[0] == t.id) (p[1].toLongOrNull() ?: return@mapNotNull null) to r else null
+        }.sortedWith(compareBy<Pair<Long, com.harshith.nag.data.Record>> { it.first }.thenBy { it.second.at })
+        var best = 0; var cur = 0
+        for ((_, r) in recs) when (r.outcome) {
+            Outcome.DONE, Outcome.LATE -> cur++
+            Outcome.MISSED, Outcome.CLEARED -> { best = maxOf(best, cur); cur = 0 }
+            else -> {}
+        }
+        return best
+    }
+
     /** Kept % = done ÷ due so far this week (pending excluded; skips/moves count as not kept). */
     fun keptThisWeek(s: AppState, today: Long, taskId: String? = null): Pair<Int, Int> =
         kept(s, Clock.weekStart(today), today, taskId)

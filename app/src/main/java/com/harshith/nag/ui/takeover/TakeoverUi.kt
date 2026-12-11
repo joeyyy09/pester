@@ -91,6 +91,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -140,8 +142,10 @@ private data class Celebration(
     val isOneOff: Boolean = false,
     /** Streak counts weeks (X-a-week habit) rather than occurrences. */
     val weekly: Boolean = false,
+    /** The old best (finished runs) this answer just beat by one, when it was worth beating (3+). */
+    val newBest: Int? = null,
 ) {
-    val special get() = milestone != null || perfectDay != null
+    val special get() = milestone != null || perfectDay != null || newBest != null
 }
 
 private val MILESTONES = setOf(3, 7, 14, 30, 50, 100, 365)
@@ -218,6 +222,7 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
                             onDone = {
                                 val today = Clock.today()
                                 val before = Rules.streak(s, t, today)
+                                val prior = Rules.priorBest(s, t)
                                 val nextOcc = Rules.occurrences(s, today).firstOrNull {
                                     it.key != n.key && s.records[it.key] == null && Clock.at(today, it.minuteOfDay) > System.currentTimeMillis()
                                 }
@@ -235,6 +240,9 @@ fun TakeoverRoot(mode: String, onFinish: () -> Unit, onMinimise: () -> Unit) {
                                     perfectDay = if (dayComplete && Rules.isPerfect(after, today)) Rules.perfectDays(after, today) else null,
                                     isOneOff = t.type == TaskType.ONE_OFF,
                                     weekly = weekly,
+                                    newBest = prior.takeIf {
+                                        t.type == TaskType.HABIT && !weekly && it >= 3 && to == it + 1
+                                    },
                                 )
                             },
                             onMinimise = onMinimise,
@@ -277,9 +285,12 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
     val align = if (style == 4) Alignment.Start else Alignment.CenterHorizontally
     val textAlign = if (style == 4) TextAlign.Start else TextAlign.Center
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(if (style == 4) C.Ember else C.Bg)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(if (style == 4) C.Ember else C.Bg).semantics { paneTitle = "Reminder: ${t.title}" },
+    ) {
         // Short screens, landscape and large font scales get smaller type and a scrollable layout.
-        val compact = maxHeight < 640.dp || LocalDensity.current.fontScale > 1.15f
+        val largeFont = LocalDensity.current.fontScale > 1.15f
+        val compact = maxHeight < 640.dp || largeFont
         val landscape = maxWidth > maxHeight
         val ringSize = when {
             !compact -> 208.dp
@@ -294,8 +305,16 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
         val titleSize = if (compact) 32.sp else if (style == 4) 52.sp else 40.sp
         val titleLine = if (compact) 34.sp else if (style == 4) 50.sp else 44.sp
 
+        val headerDescription = buildString {
+            append("Reminder ${n.level} of ${p.maxLevel}, due ${Clock.time(n.minuteOfDay)}")
+            if (lateMin > 0) append(", $lateMin minutes late")
+            if (more > 0) append(", $more more waiting")
+        }
         val header: @Composable () -> Unit = {
-            Column(horizontalAlignment = align) {
+            Column(
+                horizontalAlignment = align,
+                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = headerDescription },
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
                         style == 1 -> Text("REMINDER 1 OF ${p.maxLevel}", style = T.label.copy(color = muted, letterSpacing = 1.6.sp))
@@ -335,6 +354,7 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
                     textAlign = textAlign,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
                 Spacer(Modifier.height(10.dp))
                 val sub = when (style) {
@@ -380,11 +400,21 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
                         style = T.small.copy(color = fg, fontWeight = FontWeight.SemiBold),
                     )
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (canSnooze && snoozeMin != null) {
-                            GhostButton("Snooze $snoozeMin min", Modifier.weight(1f), border = C.S3, bg = C.S3) { Engine.snooze(ctx, n.key) }
+                    if (largeFont) {
+                        // Large fonts: full-width buttons stacked so labels never squeeze or clip.
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (canSnooze && snoozeMin != null) {
+                                GhostButton("Snooze $snoozeMin min", Modifier.fillMaxWidth(), border = C.S3, bg = C.S3) { Engine.snooze(ctx, n.key) }
+                            }
+                            GhostButton("Not today", Modifier.fillMaxWidth()) { sheet = true }
                         }
-                        GhostButton("Not today", Modifier.weight(1f)) { sheet = true }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (canSnooze && snoozeMin != null) {
+                                GhostButton("Snooze $snoozeMin min", Modifier.weight(1f), border = C.S3, bg = C.S3) { Engine.snooze(ctx, n.key) }
+                            }
+                            GhostButton("Not today", Modifier.weight(1f)) { sheet = true }
+                        }
                     }
                     Text(
                         if (n.level < p.maxLevel) "Ignore it and it comes back louder in ${p.ignoreMin} min"
@@ -400,13 +430,17 @@ private fun NagScreen(s: AppState, n: Nag, t: Task, more: Int, now: Long, onDone
         if (style < 4) Atmosphere(style)
         Column(Modifier.fillMaxSize()) {
             if (style == 4) {
+                val showCount = !(p.maxTopShows == Int.MAX_VALUE || p.maxTopShows <= 1)
                 Row(
-                    Modifier.fillMaxWidth().background(C.Bg).statusBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp),
+                    Modifier.fillMaxWidth().background(C.Bg).statusBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = (if (showCount) "Final call, ${n.topShows} of ${p.maxTopShows}" else "Final call") +
+                                ", $lateMin minutes late"
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (p.maxTopShows == Int.MAX_VALUE || p.maxTopShows <= 1) "FINAL CALL"
-                        else "FINAL CALL · ${n.topShows} OF ${p.maxTopShows}",
+                        if (showCount) "FINAL CALL · ${n.topShows} OF ${p.maxTopShows}" else "FINAL CALL",
                         style = T.label.copy(color = C.Ember, fontWeight = FontWeight.Bold, fontSize = 13.sp), modifier = Modifier.weight(1f),
                     )
                     Text("$lateMin MIN LATE", style = T.label.copy(color = C.Ember, fontWeight = FontWeight.Bold, fontSize = 13.sp))
@@ -654,6 +688,7 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
     }
     val headline = when {
         c.perfectDay != null -> "Perfect day."
+        c.newBest != null -> "New best."
         c.milestone != null -> if (c.weekly) "${c.milestone} weeks straight." else "${c.milestone} in a row."
         else -> "Done."
     }
@@ -666,7 +701,8 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
         else -> "Keep it going."
     }
     Box(
-        Modifier.fillMaxSize().background(C.Bg).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDone),
+        Modifier.fillMaxSize().background(C.Bg).semantics { paneTitle = headline }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDone),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -713,9 +749,13 @@ private fun DoneScreen(c: Celebration, onDone: () -> Unit) {
                         style = T.body.copy(fontWeight = FontWeight.SemiBold),
                     )
                 }
-            } else if (milestoneLine != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(milestoneLine, style = T.body.copy(fontWeight = FontWeight.SemiBold))
+            } else {
+                // A new best with no milestone says what it beat; with a milestone the phrase carries it.
+                val line = if (c.newBest != null && milestoneLine == null) "Beat your old best of ${c.newBest}." else milestoneLine
+                if (line != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(line, style = T.body.copy(fontWeight = FontWeight.SemiBold))
+                }
             }
             if (!c.isOneOff) {
                 Spacer(Modifier.height(20.dp))
@@ -750,7 +790,8 @@ private fun SweepScreen(s: AppState, onClose: () -> Unit) {
     BackHandler { onClose() }
 
     Column(
-        Modifier.fillMaxSize().background(C.Bg).statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().background(C.Bg).semantics { paneTitle = "Evening sweep" }
+            .statusBarsPadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -826,7 +867,8 @@ private fun SweptScreen(s: AppState, onFinish: () -> Unit) {
         close()
     }
     Box(
-        Modifier.fillMaxSize().background(C.Bg).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close),
+        Modifier.fillMaxSize().background(C.Bg).semantics { paneTitle = "Day closed." }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = close),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -852,7 +894,7 @@ private fun TestNag(onFinish: () -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { Sounder.play(ctx, 1, false) }
     BackHandler { onFinish() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(C.Bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(C.Bg).semantics { paneTitle = "Test nag" }) {
         val compact = maxHeight < 640.dp || LocalDensity.current.fontScale > 1.15f
         val ringSize = when {
             !compact -> 208.dp
