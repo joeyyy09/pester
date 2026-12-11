@@ -33,8 +33,14 @@ class BootReceiver : BroadcastReceiver() {
         // LOCKED_BOOT_COMPLETED arrives before the user unlocks; our files live in
         // credential-protected storage, so wait for the normal BOOT_COMPLETED.
         if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) return
-        Store.init(context.applicationContext)
-        // The takeover notification didn't survive the reboot: put an open one back up.
-        Engine.tick(context, repost = true)
+        // The takeover notification didn't survive a reboot (or an update killed the process):
+        // put an open one back up. A clock / time-zone change only re-arms.
+        val repost = intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        // A throw here would crash the process; tick() re-arms on its own failures.
+        runCatching {
+            Store.init(context.applicationContext)
+            Engine.tick(context, repost = repost)
+        }
     }
 }
