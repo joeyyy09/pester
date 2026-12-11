@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +23,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +45,7 @@ import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,10 +57,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
@@ -75,7 +91,10 @@ import com.harshith.nag.ui.SectionLabel
 import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 import java.util.UUID
 
 private const val DAY_MS = 86_400_000L
@@ -106,6 +125,40 @@ private fun initialDraft(existing: Task?, copySrc: Task?, today: Long): Task {
     }
 }
 
+private const val FIVE_MIN_MS = 5 * 60_000L
+
+/** A one-tap time for a one-off: sets [day] and [minute] on the form, nothing else. */
+private data class QuickTime(val label: String, val day: Long, val minute: Int)
+
+/**
+ * Quick-time presets for a one-off, relative to [now]: "In 30 min / 1 hour / 2 hours" (rounded up to the
+ * next 5 minutes, at most tomorrow), "Tonight" (until 7:30 PM) and "Tomorrow" morning. Anything inside
+ * quiet hours is left out, since it would never nag.
+ */
+private fun quickTimes(now: Long, quietStart: Int, quietEnd: Int): List<QuickTime> {
+    val today = Clock.today(now)
+    val out = mutableListOf<QuickTime>()
+    listOf(30 to "In 30 min", 60 to "In 1 hour", 120 to "In 2 hours").forEach { (mins, label) ->
+        val raw = now + mins * 60_000L
+        val target = Math.floorDiv(raw + FIVE_MIN_MS - 1, FIVE_MIN_MS) * FIVE_MIN_MS
+        val day = Clock.today(target)
+        if (day <= today + 1) out += QuickTime(label, day, Clock.minuteNow(target))
+    }
+    val tonight = 20 * 60
+    if (Clock.minuteNow(now) < 19 * 60 + 30) out += QuickTime("Tonight · ${Clock.time(tonight)}", today, tonight)
+    val morning = 9 * 60
+    val m = if (Clock.inQuiet(morning, quietStart, quietEnd)) quietEnd else morning
+    out += QuickTime("Tomorrow · ${Clock.time(m)}", today + 1, m)
+    return out.filterNot { Clock.inQuiet(it.minute, quietStart, quietEnd) }.distinctBy { it.day to it.minute }
+}
+
+/** "x", "x and y", "x, y and z". */
+private fun joinAnd(items: List<String>): String = when (items.size) {
+    0 -> ""
+    1 -> items[0]
+    else -> items.dropLast(1).joinToString(", ") + " and " + items.last()
+}
+
 /** Short "when" for the save toast: when the saved task will next nag, or null if not within ~two months. */
 private fun nextNagLabel(t: Task): String? {
     val st = Store.get()
@@ -128,14 +181,16 @@ private fun nextNagLabel(t: Task): String? {
     return null
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
     val ctx = LocalContext.current
     val view = LocalView.current
+    val focusManager = LocalFocusManager.current
     val existing = s.tasks.firstOrNull { it.id == id }
     val copySrc = if (existing == null && copyOf != null) s.tasks.firstOrNull { it.id == copyOf } else null
-    val today = Clock.today()
+    val now = System.currentTimeMillis()
+    val today = Clock.today(now)
     val initial = remember(id, copyOf) { initialDraft(existing, copySrc, today) }
     val initialMonthly = initial.type == TaskType.HABIT && initial.monthDay != null
 
@@ -159,6 +214,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
     var pickEnd by rememberSaveable(id, copyOf) { mutableStateOf(false) }
     var confirmDelete by rememberSaveable(id, copyOf) { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable(id, copyOf) { mutableStateOf(false) }
+    var confirmArchive by rememberSaveable(id, copyOf) { mutableStateOf(false) }
 
     val isHabit = type == TaskType.HABIT
     val isMonthly = isHabit && monthly
@@ -178,6 +234,11 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
     val leave: () -> Unit = { if (dirty) { confirmDiscard = true } else { nav.back() } }
     BackHandler(enabled = dirty) { confirmDiscard = true }
 
+    val missing = listOfNotNull(
+        if (title.isBlank()) "a title" else null,
+        if (minute < 0) "a time" else null,
+        if (isHabit && !monthly && repeat == RepeatKind.DAYS && days.isEmpty()) "at least one day" else null,
+    )
     val valid = title.isNotBlank() && minute >= 0 && !(isHabit && repeat == RepeatKind.DAYS && !isMonthly && days.isEmpty())
     val inQuiet = minute >= 0 && Clock.inQuiet(minute, s.settings.quietStart, s.settings.quietEnd)
     // Only a hint, never a block: the engine re-arms a one-off once its day or time changes.
@@ -187,6 +248,25 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
     val passedToday = !inQuiet && minute >= 0 && startDay == today && minute <= Clock.minuteNow()
     val oneOffPassed = passedToday && type == TaskType.ONE_OFF && !alreadyAnswered
     val habitPassed = passedToday && isHabit && existing == null && Rules.isScheduled(draft, today)
+
+    val quiet = s.settings.quietStart to s.settings.quietEnd
+    val presets = remember(now / FIVE_MIN_MS, quiet) { quickTimes(now, quiet.first, quiet.second) }
+
+    val isNew = existing == null && copySrc == null
+    val titleFocus = remember { FocusRequester() }
+    if (isNew) {
+        LaunchedEffect(Unit) { runCatching { titleFocus.requestFocus() } }
+    }
+
+    /** Archive / unarchive the saved task as it is (unsaved edits are dropped), then leave. */
+    val doArchive: () -> Unit = {
+        if (existing != null) {
+            val archiving = !existing.archived
+            Engine.archive(ctx, existing.id, archiving)
+            Toast.makeText(ctx, "${if (archiving) "Archived" else "Unarchived"} · ${existing.title}", Toast.LENGTH_SHORT).show()
+            nav.back()
+        }
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(
@@ -214,12 +294,14 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                     focusedTextColor = C.Text, unfocusedTextColor = C.Text, focusedPlaceholderColor = C.Muted,
                     unfocusedPlaceholderColor = C.Muted,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(titleFocus),
             )
 
             // A copy keeps its source's type.
-            if (existing == null && copySrc == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isNew) {
+                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip("Habit", type == TaskType.HABIT, Modifier.weight(1f)) { type = TaskType.HABIT }
                     ChoiceChip("One-off", type == TaskType.ONE_OFF, Modifier.weight(1f)) { type = TaskType.ONE_OFF }
                 }
@@ -261,6 +343,20 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                 }
             }
 
+            if (type == TaskType.ONE_OFF && presets.isNotEmpty()) {
+                FlowRow(
+                    Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    presets.forEach { q ->
+                        ChoiceChip(q.label, minute == q.minute && startDay == q.day) {
+                            minute = q.minute; startDay = q.day
+                        }
+                    }
+                }
+            }
+
             if (type == TaskType.ONE_OFF) {
                 Card(onClick = { pickEnd = false; pickDate = true }) {
                     Row {
@@ -270,6 +366,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                 }
             } else {
                 SectionLabel("Repeat")
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChoiceChip("Daily", repeat == RepeatKind.DAILY && !monthly, Modifier.weight(1f)) {
                         repeat = RepeatKind.DAILY; monthly = false
@@ -287,19 +384,33 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                         repeat = RepeatKind.X_PER_WEEK; monthly = false
                     }
                 }
+                }
                 if (monthly) {
                     Stepper("On day", monthDay, 1..31, "") { monthDay = it }
                     if (monthDay > 28) Text("Months without that day use their last day.", style = T.small)
                 } else when (repeat) {
-                    RepeatKind.DAYS -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (1..7).forEach { d ->
-                            val on = d in days
-                            Box(
-                                Modifier.weight(1f).size(44.dp).clip(CircleShape)
-                                    .background(if (on) C.Ember else C.S1)
-                                    .clickable(role = Role.Checkbox) { days = if (on) days - d else days + d },
-                                contentAlignment = Alignment.Center,
-                            ) { Text(Rules.dayLetter(d), style = T.button.copy(color = if (on) C.Bg else C.Text)) }
+                    RepeatKind.DAYS -> Column {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            (1..7).forEach { d ->
+                                val on = d in days
+                                val dayName = DayOfWeek.of(d).getDisplayName(TextStyle.FULL, Locale.getDefault())
+                                Box(
+                                    Modifier.weight(1f).size(44.dp).clip(CircleShape)
+                                        .background(if (on) C.Ember else C.S1)
+                                        .toggleable(value = on, role = Role.Checkbox, onValueChange = {
+                                            days = if (on) days - d else days + d
+                                        })
+                                        .semantics { contentDescription = dayName },
+                                    contentAlignment = Alignment.Center,
+                                ) { Text(Rules.dayLetter(d), style = T.button.copy(color = if (on) C.Bg else C.Text)) }
+                            }
+                        }
+                        AnimatedVisibility(days.isEmpty()) {
+                            Text(
+                                "Pick at least one day",
+                                style = T.small.copy(color = C.Ember),
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
                         }
                     }
                     RepeatKind.EVERY_N -> Stepper("Every", everyN, 2..30, "days") { everyN = it }
@@ -334,17 +445,19 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
             }
 
             SectionLabel("How hard should it nag?")
-            Profile.entries.forEach { p ->
-                val on = p == profile
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                        .background(C.S1)
-                        .border(2.dp, if (on) C.Ember else C.S1, RoundedCornerShape(16.dp))
-                        .clickable(role = Role.RadioButton) { profile = p }
-                        .padding(16.dp),
-                ) {
-                    Text(p.label, style = T.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) C.Ember else C.Text))
-                    Text(p.summary, style = T.small)
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Profile.entries.forEach { p ->
+                    val on = p == profile
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                            .background(C.S1)
+                            .border(2.dp, if (on) C.Ember else C.S1, RoundedCornerShape(16.dp))
+                            .selectable(selected = on, role = Role.RadioButton, onClick = { profile = p })
+                            .padding(16.dp),
+                    ) {
+                        Text(p.label, style = T.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) C.Ember else C.Text))
+                        Text(p.summary, style = T.small)
+                    }
                 }
             }
 
@@ -354,7 +467,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                 SectionLabel("Danger zone")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton(if (existing.archived) "Unarchive" else "Archive", Modifier.weight(1f)) {
-                        Engine.archive(ctx, existing.id, !existing.archived); nav.back()
+                        if (dirty) confirmArchive = true else doArchive()
                     }
                     GhostButton("Delete", Modifier.weight(1f), border = C.Red, fg = C.Red) { confirmDelete = true }
                 }
@@ -363,7 +476,15 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
             Spacer(Modifier.height(12.dp))
         }
 
-        Box(Modifier.fillMaxWidth().background(C.Bg).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Column(Modifier.fillMaxWidth().background(C.Bg).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            AnimatedVisibility(!valid && missing.isNotEmpty() && dirty) {
+                Text(
+                    "Add " + joinAnd(missing),
+                    style = T.small.copy(color = C.Muted),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
+            }
             PrimaryButton(if (existing == null) "Save" else "Save changes", enabled = valid) {
                 val t = draft.copy(
                     id = existing?.id ?: UUID.randomUUID().toString(),
@@ -476,6 +597,20 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
         )
     }
 
+    if (confirmArchive && existing != null) {
+        val verb = if (existing.archived) "Unarchive" else "Archive"
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            containerColor = C.S2,
+            title = { Text("$verb without saving?", style = T.h3) },
+            text = { Text("Your edits won't be saved.", style = T.small.copy(fontSize = 14.sp)) },
+            confirmButton = {
+                TextButton(onClick = { confirmArchive = false; doArchive() }) { Text(verb, color = C.Ember) }
+            },
+            dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("Keep editing", color = C.Text) } },
+        )
+    }
+
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
@@ -500,7 +635,7 @@ fun Stepper(prefix: String, value: Int, range: IntRange, suffix: String, onChang
         Text(
             listOf(prefix, "$value", suffix).filter { it.isNotEmpty() }.joinToString(" "),
             style = T.body, modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            textAlign = TextAlign.Center,
         )
         StepBtn("+", value < range.last) { onChange(value + 1) }
     }
