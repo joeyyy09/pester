@@ -146,7 +146,8 @@ fun EditScreen(s: AppState, id: String?, nav: Nav) {
                 }
                 AnimatedVisibility(oneOffPassed) {
                     Text(
-                        "That time has already passed today, so it will remind you right away.",
+                        if (Clock.minuteNow() - minute < 120) "That time has already passed today, so it will remind you right away."
+                        else "That time passed over two hours ago, so it won't nag. Tick it off from Today.",
                         style = T.small.copy(color = C.Ember),
                         modifier = Modifier.padding(top = 8.dp),
                     )
