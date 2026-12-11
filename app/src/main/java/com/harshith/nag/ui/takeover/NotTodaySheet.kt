@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,9 +74,13 @@ internal fun NotTodaySheet(
 ) {
     val minuteNow = Clock.minuteNow(now)
     val isX = t.type == TaskType.HABIT && t.repeat == RepeatKind.X_PER_WEEK
+    // Answered for a later day (from "Coming up" on Today): the wording talks about that day.
+    val future = day > Clock.today(now)
+    val header = if (future) "Not on ${Clock.shortDay(day)}?" else "Not today?"
     // Answered ahead of time, "later" means later than the occurrence itself, not than now.
-    val base = maxOf(minuteNow, minuteOfDay)
-    val laterChips = remember(key, minuteOfDay, minuteNow / 15) {
+    // On a later day the current time is irrelevant.
+    val base = if (future) minuteOfDay else maxOf(minuteNow, minuteOfDay)
+    val laterChips = remember(key, minuteOfDay, future, if (future) 0 else minuteNow / 15) {
         listOf(base + 60 to "+1h", base + 120 to "+2h", 20 * 60 to "Tonight · ${Clock.time(20 * 60)}")
             .map { (m, l) -> (((m + 4) / 5) * 5) to l }
             .filter { (m, _) -> m > base + 10 && m < 24 * 60 && !Clock.inQuiet(m, s.settings.quietStart, s.settings.quietEnd) }
@@ -80,12 +88,14 @@ internal fun NotTodaySheet(
     }
     val options = buildList {
         if (isX) {
-            add(Option("rest", "Rest today", "Doesn't count for or against this week", true, "Rest today"))
+            val rest = if (future) "Rest that day" else "Rest today"
+            add(Option("rest", rest, "Doesn't count for or against this week", true, rest))
         } else {
             if (Rules.dueTomorrow(t, day)) {
-                if (laterChips.isNotEmpty()) add(Option("later", "Later today", "Pick a time · streak paused, not broken", true, "Remind me later"))
+                if (laterChips.isNotEmpty()) add(Option("later", if (future) "Later that day" else "Later today", "Pick a time · streak paused, not broken", true, "Remind me later"))
             } else {
-                add(Option("tomorrow", "Move to tomorrow", "${Clock.shortDay(day + 1)} at ${Clock.time(minuteOfDay)} · streak paused", true, "Move to tomorrow"))
+                val move = if (future) "Move to next day" else "Move to tomorrow"
+                add(Option("tomorrow", move, "${Clock.shortDay(day + 1)} at ${Clock.time(minuteOfDay)} · streak paused", true, move))
             }
             if (t.type == TaskType.HABIT) {
                 val left = Rules.skipsLeft(s, t.id, day)
@@ -97,7 +107,12 @@ internal fun NotTodaySheet(
                     ),
                 )
             }
-            add(Option("clear", "Clear it", if (t.type == TaskType.HABIT) "Gone for today · streak resets" else "Remove this reminder", true, "Clear it"))
+            // Clearing a habit ahead of time would reset its streak right now, so only offer it on the day.
+            if (t.type != TaskType.HABIT) {
+                add(Option("clear", "Clear it", "Remove this reminder", true, "Clear it"))
+            } else if (!future) {
+                add(Option("clear", "Clear it", "Gone for today · streak resets", true, "Clear it"))
+            }
         }
     }
     var selected by remember(key, visible) { mutableStateOf(options.firstOrNull { it.enabled }?.id) }
@@ -124,13 +139,14 @@ internal fun NotTodaySheet(
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp)
+                    .semantics { paneTitle = header },
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Box(Modifier.align(Alignment.CenterHorizontally).size(40.dp, 5.dp).clip(CircleShape).background(C.Line2))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Not today?", style = T.h2)
+                        Text(header, style = T.h2)
                         val st = Rules.streak(s, t, day)
                         Text(t.title + if (st > 0) " · ${Rules.streakUnit(t, st)}" else "", style = T.small.copy(fontSize = 14.sp))
                     }
@@ -138,21 +154,23 @@ internal fun NotTodaySheet(
                         Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = C.Text)
                     }
                 }
-                options.forEach { o ->
-                    val on = o.id == selected
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.S3)
-                            .border(2.dp, if (on) C.Ember else Color.Transparent, RoundedCornerShape(16.dp))
-                            .clickable(enabled = o.enabled, role = Role.RadioButton) { selected = o.id }
-                            .padding(16.dp),
-                    ) {
-                        Text(o.title, style = T.body.copy(fontWeight = FontWeight.SemiBold, color = if (o.enabled) C.Text else C.Muted))
-                        Text(o.sub, style = T.small)
-                        if (o.id == "later" && on) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                laterChips.forEach { (m, l) ->
-                                    ChoiceChip(if (l.startsWith("+")) "$l · ${Clock.time(m)}" else l, laterMin == m, Modifier.weight(1f)) { laterMin = m }
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    options.forEach { o ->
+                        val on = o.id == selected
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.S3)
+                                .border(2.dp, if (on) C.Ember else Color.Transparent, RoundedCornerShape(16.dp))
+                                .selectable(selected = on, enabled = o.enabled, role = Role.RadioButton) { selected = o.id }
+                                .padding(16.dp),
+                        ) {
+                            Text(o.title, style = T.body.copy(fontWeight = FontWeight.SemiBold, color = if (o.enabled) C.Text else C.Muted))
+                            Text(o.sub, style = T.small)
+                            if (o.id == "later" && on) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    laterChips.forEach { (m, l) ->
+                                        ChoiceChip(if (l.startsWith("+")) "$l · ${Clock.time(m)}" else l, laterMin == m, Modifier.weight(1f)) { laterMin = m }
+                                    }
                                 }
                             }
                         }
