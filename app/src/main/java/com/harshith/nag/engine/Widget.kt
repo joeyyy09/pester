@@ -47,6 +47,8 @@ class NagWidget : AppWidgetProvider() {
         private fun render(ctx: Context, s: AppState, manager: AppWidgetManager, ids: IntArray) {
             val now = System.currentTimeMillis()
             val today = Clock.today(now)
+            // During quiet hours nothing takes over, so no item gets the "nagging now" dot.
+            val quietNow = Clock.inQuiet(Clock.minuteNow(now), s.settings.quietStart, s.settings.quietEnd)
             val occ = Rules.occurrences(s, today)
             val done = occ.count { s.records[it.key]?.outcome.let { o -> o == Outcome.DONE || o == Outcome.LATE } }
             // Open = not answered yet. Ones nagging right now first, then by time.
@@ -63,7 +65,7 @@ class NagWidget : AppWidgetProvider() {
                     o != null && i == ITEMS.lastIndex && open.size > ITEMS.size -> "+${open.size - i} more"
                     o != null -> {
                         val line = "${Clock.time(o.minuteOfDay)}  ${o.task.title}"
-                        if (s.nags[o.key]?.quiet == false) emberLead("●  $line") else line
+                        if (s.nags[o.key]?.quiet == false && !quietNow) emberLead("●  $line") else line
                     }
                     i == 0 -> if (occ.isEmpty()) "Nothing scheduled today" else emberLead("✓ All clear")
                     else -> null
