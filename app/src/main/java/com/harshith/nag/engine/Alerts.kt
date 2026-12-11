@@ -40,8 +40,21 @@ object Alerts {
         )
     }
 
-    fun canNotify(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
-        ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** App-level notifications on, and (13+) the runtime permission granted. */
+    fun canNotify(ctx: Context): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        return nm.areNotificationsEnabled() && (
+            Build.VERSION.SDK_INT < 33 ||
+                ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            )
+    }
+
+    /** The Takeovers channel still pops on screen (the user can turn it down in system settings). */
+    fun takeoverChannelOk(ctx: Context): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val importance = nm.getNotificationChannel(CH_NAG)?.importance ?: 0
+        return importance >= NotificationManager.IMPORTANCE_HIGH
+    }
 
     fun takeoverIntent(ctx: Context, mode: String): Intent =
         Intent(ctx, TakeoverActivity::class.java)

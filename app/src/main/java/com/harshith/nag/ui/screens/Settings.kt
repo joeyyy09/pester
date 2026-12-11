@@ -1,10 +1,14 @@
 package com.harshith.nag.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -13,7 +17,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,15 +60,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.harshith.nag.data.AppState
 import com.harshith.nag.data.Profile
 import com.harshith.nag.data.Store
+import com.harshith.nag.data.TaskType
 import com.harshith.nag.engine.Alerts
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Engine
 import com.harshith.nag.ui.Card
+import com.harshith.nag.ui.Flame
 import com.harshith.nag.ui.Nav
 import com.harshith.nag.ui.PrimaryButton
 import com.harshith.nag.ui.Screen
@@ -70,6 +79,7 @@ import com.harshith.nag.ui.SectionLabel
 import com.harshith.nag.ui.TopBar
 import com.harshith.nag.ui.theme.C
 import com.harshith.nag.ui.theme.T
+import com.harshith.nag.ui.takeover.Sounder
 
 private enum class TimeField { QUIET_START, QUIET_END, SWEEP }
 
@@ -81,6 +91,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
     val ok = perms.count { it.granted }
     var editing by remember { mutableStateOf<TimeField?>(null) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    var showLicenses by remember { mutableStateOf(false) }
     val set = s.settings
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingImport = uri
@@ -113,7 +124,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         item { SectionLabel("Escalation profiles · set per habit") }
         Profile.entries.forEach { p ->
             item {
-                val n = s.tasks.count { !it.archived && it.profile == p }
+                val n = s.tasks.count { !it.archived && it.type != TaskType.ONE_OFF && it.profile == p }
                 Card {
                     Row {
                         Text(p.label, style = T.body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f))
@@ -138,6 +149,12 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
             }
         }
         item {
+            Text(
+                "Reminders 1–2 follow silent mode and Do Not Disturb. Final calls always ring.",
+                style = T.small, modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        item {
             Stepper("", set.weeklySkips, 0..3, if (set.weeklySkips == 1) "skip per habit per week" else "skips per habit per week") { v ->
                 Engine.updateSettings(ctx) { it.copy(weeklySkips = v) }
             }
@@ -147,7 +164,7 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
         item {
             PrimaryButton("Send a test nag in 10 s") {
                 Engine.scheduleTest(ctx, 10)
-                Toast.makeText(ctx, "Lock your phone — the test nag arrives in 10 seconds", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, testNagMessage(ctx), Toast.LENGTH_LONG).show()
             }
         }
         item { SectionLabel("Your data") }
@@ -170,11 +187,23 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
                 style = T.small, modifier = Modifier.padding(top = 8.dp),
             )
         }
+
+        item { SectionLabel("About") }
+        item { AboutCard(onLicenses = { showLicenses = true }) }
+        item {
+            Text(
+                "Offline. No accounts. No tracking.",
+                style = T.small, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+        }
     }
+
+    if (showLicenses) LicensesDialog(onDismiss = { showLicenses = false })
 
     editing?.let { field ->
         val initial = when (field) { TimeField.QUIET_START -> set.quietStart; TimeField.QUIET_END -> set.quietEnd; TimeField.SWEEP -> set.sweepMinute }
-        val st = rememberTimePickerState(initial / 60, initial % 60, false)
+        val st = rememberTimePickerState(initial / 60, initial % 60, android.text.format.DateFormat.is24HourFormat(ctx))
         AlertDialog(
             onDismissRequest = { editing = null },
             containerColor = C.S2,
@@ -231,15 +260,98 @@ fun SettingsScreen(s: AppState, resumes: Int, nav: Nav) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SettingRow(label: String, value: String, onClick: () -> Unit) {
+private fun SettingRow(label: String, value: String, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = T.body, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
         Text(value, style = T.body.copy(color = C.Ember))
     }
+}
+
+private fun testNagMessage(ctx: Context): String {
+    val base = "Lock your phone — the test nag arrives in 10 seconds"
+    return if (Sounder.isSilenced(ctx)) "$base. Your phone is silenced, so it will be silent too." else base
+}
+
+// ---------------- about ----------------
+
+private const val REPO_URL = "https://github.com/joeyyy09/pester"
+
+private fun openUrl(ctx: Context, url: String) {
+    runCatching {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { Toast.makeText(ctx, "No browser found", Toast.LENGTH_SHORT).show() }
+}
+
+private fun versionText(ctx: Context): String = runCatching {
+    val info = if (Build.VERSION.SDK_INT >= 33) {
+        ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION") ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+    }
+    "${info.versionName} (${info.longVersionCode})"
+}.getOrDefault("—")
+
+@Composable
+private fun AboutCard(onLicenses: () -> Unit) {
+    val ctx = LocalContext.current
+    val version = remember { versionText(ctx) }
+    Card(padding = PaddingValues(0.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Flame(22.dp)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Pester", style = T.h2)
+                Text("Reminders that don't let you forget.", style = T.small)
+            }
+        }
+        SettingRow(
+            "Version", version,
+            onLongClick = {
+                ctx.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("Pester version", version))
+                Toast.makeText(ctx, "Version copied", Toast.LENGTH_SHORT).show()
+            },
+        ) { }
+        SettingRow("Source code", "github.com/joeyyy09/pester") { openUrl(ctx, REPO_URL) }
+        SettingRow("Report a problem", "Opens GitHub issues") { openUrl(ctx, "$REPO_URL/issues") }
+        SettingRow("Open-source licenses", "Inter, Space Grotesk · OFL", onClick = onLicenses)
+    }
+}
+
+@Composable
+private fun LicensesDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = C.S2,
+        title = { Text("Open-source licenses", style = T.body.copy(fontWeight = FontWeight.SemiBold)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Pester uses two typefaces, both under the SIL Open Font License 1.1:", style = T.small)
+                Text("• Inter — © The Inter Project Authors", style = T.small)
+                Text("• Space Grotesk — © The Space Grotesk Project Authors", style = T.small)
+                Text(
+                    "Read the full license texts",
+                    style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable { openUrl(ctx, "$REPO_URL/tree/main/licenses") }
+                        .heightIn(min = 44.dp).padding(vertical = 12.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close", color = C.Ember) } },
+    )
 }
 
 // ---------------- permissions ----------------
@@ -250,6 +362,9 @@ data class PermRow(
     val granted: Boolean,
     val confirmedOnly: Boolean = false,
     val action: (Context) -> Unit,
+    val helpText: String? = null,
+    val helpLabel: String? = null,
+    val helpAction: ((Context) -> Unit)? = null,
 )
 
 fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
@@ -263,7 +378,23 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
         }
     }
     val rows = mutableListOf<PermRow>()
-    rows += PermRow("Notifications", "Needed to show the takeover over your lock screen", Alerts.canNotify(ctx), action = { })
+    val canNotify = Alerts.canNotify(ctx)
+    val channelOk = Alerts.takeoverChannelOk(ctx)
+    rows += PermRow(
+        "Notifications",
+        if (canNotify && !channelOk) "The Takeovers channel is turned down. Set it to make sound and pop on screen."
+        else "Needed to show the takeover over your lock screen",
+        canNotify && channelOk,
+        action = if (!canNotify) {
+            open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+        } else {
+            open(
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, Alerts.CH_NAG),
+            )
+        },
+    )
     rows += PermRow(
         "Exact alarms", "So nags fire on the minute, even in Doze", Engine.canExact(am),
         action = if (Build.VERSION.SDK_INT >= 31) open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkg)) else { _: Context -> },
@@ -273,9 +404,16 @@ fun permissionRows(ctx: Context, autostartConfirmed: Boolean): List<PermRow> {
         if (Build.VERSION.SDK_INT >= 34) nm.canUseFullScreenIntent() else true,
         action = if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) else { _: Context -> },
     )
+    val overlay = Settings.canDrawOverlays(ctx)
+    // Sideloaded apps on Android 13+ get "restricted settings": the switch stays greyed out until
+    // the user allows it from App info. Apps can't detect this, so it's a static hint.
+    val restrictedHint = Build.VERSION.SDK_INT >= 33 && !overlay
     rows += PermRow(
         "Display over other apps", "Takes over even while you're using your phone",
-        Settings.canDrawOverlays(ctx), action = open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)),
+        overlay, action = open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)),
+        helpText = if (restrictedHint) "Switch greyed out? Open App info, tap ⋮ at the top right, choose Allow restricted settings, then come back and tap Allow again." else null,
+        helpLabel = if (restrictedHint) "Open App info" else null,
+        helpAction = if (restrictedHint) open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) else null,
     )
     rows += PermRow(
         "Battery optimisation off", "Stops the system from delaying nags",
@@ -295,7 +433,16 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
     val ctx = LocalContext.current
     var bump by remember { mutableStateOf(0) }
     val rows = remember(resumes, bump, s.settings.autostartConfirmed) { permissionRows(ctx, s.settings.autostartConfirmed) }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { bump++ }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Denied for good ("Don't ask again" or denied twice): the dialog won't show any more,
+        // so send the user to the app's notification settings instead.
+        if (!granted && Build.VERSION.SDK_INT >= 33 &&
+            (ctx as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == false
+        ) {
+            rows.firstOrNull { it.title == "Notifications" }?.action?.invoke(ctx)
+        }
+        bump++
+    }
     val first = !s.settings.onboarded
 
     Column(Modifier.fillMaxSize()) {
@@ -332,12 +479,28 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
                             } else {
                                 Box(
                                     Modifier.clip(CircleShape).background(C.Ember).clickable(role = Role.Button) {
-                                        if (r.title == "Notifications" && Build.VERSION.SDK_INT >= 33) {
+                                        if (r.title == "Notifications" && Build.VERSION.SDK_INT >= 33 &&
+                                            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         } else r.action(ctx)
                                     }.heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 12.dp),
                                     contentAlignment = Alignment.Center,
                                 ) { Text("Allow", style = T.button.copy(color = C.Bg, fontSize = 14.sp)) }
+                            }
+                        }
+                        if (!r.granted && r.helpText != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(r.helpText, style = T.small)
+                            val help = r.helpAction
+                            if (r.helpLabel != null && help != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    r.helpLabel,
+                                    style = T.small.copy(color = C.Ember, fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { help(ctx) }
+                                        .heightIn(min = 44.dp).padding(vertical = 12.dp),
+                                )
                             }
                         }
                         if (r.confirmedOnly) {
@@ -366,7 +529,7 @@ fun PermissionsScreen(s: AppState, resumes: Int, nav: Nav) {
         ) {
             PrimaryButton("Send a test nag in 10 s") {
                 Engine.scheduleTest(ctx, 10)
-                Toast.makeText(ctx, "Lock your phone — the test nag arrives in 10 seconds", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, testNagMessage(ctx), Toast.LENGTH_LONG).show()
             }
             if (first) {
                 Text(
