@@ -62,7 +62,38 @@ object Clock {
 
     fun inQuiet(minute: Int, start: Int, end: Int): Boolean =
         if (start == end) false else if (start < end) minute in start until end else minute >= start || minute < end
+
+    /**
+     * What quiet hours do to something due at [minute]: nothing, hold it until the window ends,
+     * or (evening part of a window running past midnight) lose it — the paused nag can't come
+     * back the same day and is closed as missed at midnight.
+     */
+    fun quietOutcome(minute: Int, qs: Int, qe: Int): QuietOutcome =
+        if (!inQuiet(minute, qs, qe)) QuietOutcome.NONE
+        else if (qs > qe && minute >= qs) QuietOutcome.LOST
+        else QuietOutcome.WAITS
+
+    /** Compact duration: "<1 min", "45 min", "2h", "1h 5m". */
+    fun duration(min: Long): String {
+        if (min <= 0) return "<1 min"
+        if (min < 60) return "$min min"
+        val h = min / 60
+        val m = min % 60
+        return if (m == 0L) "${h}h" else "${h}h ${m}m"
+    }
+
+    /** Duration for screen readers: "less than a minute", "5 minutes", "1 hour 1 minute". */
+    fun durationSpoken(min: Long): String {
+        if (min <= 0) return "less than a minute"
+        if (min < 60) return if (min == 1L) "1 minute" else "$min minutes"
+        val h = min / 60
+        val m = min % 60
+        val hours = if (h == 1L) "1 hour" else "$h hours"
+        return if (m == 0L) hours else "$hours " + if (m == 1L) "1 minute" else "$m minutes"
+    }
 }
+
+enum class QuietOutcome { NONE, WAITS, LOST }
 
 private val DAY_LETTERS = listOf("M", "T", "W", "T", "F", "S", "S")
 private val DAY_SHORT = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

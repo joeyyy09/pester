@@ -90,6 +90,7 @@ import com.harshith.nag.data.TaskType
 import com.harshith.nag.engine.Choice
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Engine
+import com.harshith.nag.engine.QuietOutcome
 import com.harshith.nag.engine.Rules
 import com.harshith.nag.ui.Bar
 import com.harshith.nag.ui.Card
@@ -107,6 +108,16 @@ import com.harshith.nag.ui.theme.T
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.launch
 
 private enum class Status { NAGGING, QUIET, UPCOMING, DONE, ANSWERED }
 
@@ -207,10 +218,15 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "hdr") {
+                // Big font scale or a narrow screen: the pill drops its words so "Today" keeps its line.
+                val compactPill = LocalDensity.current.fontScale > 1.3f || LocalConfiguration.current.screenWidthDp < 360
                 Row(rowAnim(), verticalAlignment = Alignment.Bottom) {
                     Column(Modifier.weight(1f)) {
-                        Text(Clock.dayLabel(today), style = T.small)
-                        Text("Today", style = T.h1.copy(fontSize = 40.sp), modifier = Modifier.semantics { heading() })
+                        Text(Clock.dayLabel(today), style = T.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "Today", style = T.h1.copy(fontSize = 40.sp), maxLines = 1, softWrap = false,
+                            modifier = Modifier.semantics { heading() },
+                        )
                     }
                     // Pill's look, with the count rolling when a perfect day lands.
                     val pillStyle = T.small.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = C.Text)
@@ -223,7 +239,7 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
                         Flame(16.dp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RollingCount(perfect, pillStyle)
-                            Text(if (perfect == 1) " perfect day" else " perfect days", style = pillStyle)
+                            if (!compactPill) Text(if (perfect == 1) " perfect day" else " perfect days", style = pillStyle)
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -417,6 +433,7 @@ fun TodayScreen(s: AppState, now: Long, nav: Nav) {
         UndoBar(
             undo = undo,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 // Clears the add button: its 96.dp bottom offset + 60.dp height + 12.dp gap.
                 .padding(start = 20.dp, end = 20.dp, bottom = 168.dp),
         ) { key ->
@@ -566,7 +583,13 @@ private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, 
     val ctx = LocalContext.current
     val view = LocalView.current
     val mins = ((Clock.at(r.o.day, r.o.minuteOfDay) - now) / 60_000).coerceAtLeast(0)
-    val inText = if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m"
+    val takeoverText = when (Clock.quietOutcome(r.o.minuteOfDay, s.settings.quietStart, s.settings.quietEnd)) {
+        QuietOutcome.WAITS -> "Quiet hours · nags at ${Clock.time(s.settings.quietEnd)}"
+        QuietOutcome.LOST -> "Quiet hours · won't take over"
+        QuietOutcome.NONE ->
+            if (mins == 0L) "Takes over your screen in under a minute"
+            else "Takes over your screen in ${Clock.duration(mins)}"
+    }
     val streak = Rules.streak(s, r.o.task, r.o.day)
     Card(
         color = C.Ember, radius = 24.dp, onClick = onOpen, onLongClick = onNotToday, onLongClickLabel = "Not today",
@@ -577,7 +600,7 @@ private fun UpNextCard(s: AppState, r: Item, now: Long, onNotToday: () -> Unit, 
         Text(r.o.task.title, style = T.h2.copy(color = C.Bg))
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Takes over your screen in $inText", style = T.body.copy(color = C.Bg, fontSize = 14.sp), modifier = Modifier.weight(1f))
+            Text(takeoverText, style = T.body.copy(color = C.Bg, fontSize = 14.sp), modifier = Modifier.weight(1f))
             if (streak > 0) Pill(Rules.streakUnit(r.o.task, streak), bg = C.Bg, fg = C.Ember)
         }
         Spacer(Modifier.height(10.dp))
@@ -606,15 +629,26 @@ private fun NaggingRow(s: AppState, r: Item, now: Long, onLongPress: () -> Unit,
     val ctx = LocalContext.current
     val n = s.nags[r.o.key]
     val late = ((now - Clock.at(r.o.day, r.o.minuteOfDay)) / 60_000).coerceAtLeast(0)
+    val time = Clock.time(r.o.minuteOfDay)
+    // Live nag held back by quiet hours: it resumes when they end, or is lost if they run past midnight.
+    val paused = n != null && !n.quiet &&
+        Clock.inQuiet(Clock.minuteNow(now), s.settings.quietStart, s.settings.quietEnd)
+    val meta = when {
+        paused && n != null && Clock.today(n.nextAt) == Clock.today(now) -> "$time · back at ${Clock.timeOf(n.nextAt)}"
+        paused -> "$time · quiet hours run past midnight"
+        n != null && n.level == 0 -> time
+        else -> "$time · ${Clock.duration(late)} late"
+    }
     Card(color = C.S2, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Not today") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CheckCircle(false) { Engine.markDone(ctx, r.o); onDone() }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(r.o.task.title, style = T.body)
-                Text("${Clock.time(r.o.minuteOfDay)} · $late min late", style = T.small)
+                Text(meta, style = T.small)
             }
             if (r.status == Status.QUIET) Pill("Unanswered", bg = C.S3, fg = C.Muted)
+            else if (paused) Pill("Paused", bg = C.S3, fg = C.Muted)
             else Pill("${Rules.ordinal(maxOf(n?.level ?: 1, 1))} reminder", bg = C.Ember, fg = C.Bg)
         }
     }
@@ -752,14 +786,29 @@ fun CheckCircle(checked: Boolean, enabled: Boolean = true, onClick: () -> Unit) 
 
 @Composable
 fun EmptyState(onAdd: () -> Unit) {
+    // One-time entrance: the flame circle springs up while the whole block fades in.
+    val circleScale = remember { Animatable(0.85f) }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { circleScale.animateTo(1f, spring(dampingRatio = 0.6f)) }
+        alpha.animateTo(1f, tween(220))
+    }
     Column(
-        Modifier.fillMaxWidth().padding(top = 80.dp),
+        Modifier.fillMaxWidth().padding(top = 80.dp).graphicsLayer { this.alpha = alpha.value },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.size(96.dp).clip(CircleShape).background(C.S1), contentAlignment = Alignment.Center) { Flame(44.dp) }
-        Text("Nothing to nag you about yet", style = T.h2.copy(fontFamily = Grotesk))
-        Text("Add a habit and pick a time. When it's due, Pester takes over your screen until you answer.", style = T.small.copy(fontSize = 14.sp))
+        Box(
+            Modifier.size(96.dp).graphicsLayer { scaleX = circleScale.value; scaleY = circleScale.value }
+                .clip(CircleShape).background(C.S1),
+            contentAlignment = Alignment.Center,
+        ) { Flame(44.dp) }
+        Text("Nothing to nag you about yet", style = T.h2.copy(fontFamily = Grotesk), textAlign = TextAlign.Center)
+        Text(
+            "Add a habit and pick a time. When it's due, Pester takes over your screen until you answer.",
+            style = T.small.copy(fontSize = 14.sp), textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
         Spacer(Modifier.height(8.dp))
         PrimaryButton("Add your first habit", onClick = onAdd)
     }
