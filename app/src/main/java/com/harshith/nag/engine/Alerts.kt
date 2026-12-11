@@ -145,6 +145,16 @@ object Alerts {
     private fun fullScreen(ctx: Context, id: Int, mode: String, title: String, text: String, code: Int) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val p = pi(ctx, mode, code)
+        val callBlocks = (mode == TakeoverActivity.MODE_NAG || mode == TakeoverActivity.MODE_SWEEP) && inCall(ctx)
+        // Phone unlocked and in use, with "Display over other apps": open the takeover directly
+        // and post no notification, so no heads-up banner sits on top of the takeover. Locked or
+        // screen off, the full-screen notification below is what wakes the phone.
+        if (!callBlocks && Settings.canDrawOverlays(ctx) && inUse(ctx)) {
+            if (runCatching { ctx.startActivity(takeoverIntent(ctx, mode)) }.isSuccess) {
+                nm.cancel(id)
+                return
+            }
+        }
         if (canNotify(ctx)) {
             val n = Notification.Builder(ctx, channelFor(ctx, mode))
                 .setSmallIcon(R.drawable.ic_flame)
@@ -168,7 +178,6 @@ object Alerts {
         // With "Display over other apps", we may start the takeover directly even while
         // the phone is in use — a real takeover instead of a heads-up banner.
         // Never during a call: the notification alone waits, and the nag returns at its next time.
-        val callBlocks = (mode == TakeoverActivity.MODE_NAG || mode == TakeoverActivity.MODE_SWEEP) && inCall(ctx)
         if (!callBlocks && Settings.canDrawOverlays(ctx)) {
             runCatching { ctx.startActivity(takeoverIntent(ctx, mode)) }
         }
@@ -179,6 +188,10 @@ object Alerts {
      * heads-up banner and the takeover (which plays its own sound) never opens, so post on the
      * audible channel. Otherwise the takeover opens and plays the sound itself: stay silent here.
      */
+    private fun inUse(ctx: Context): Boolean =
+        ctx.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
     private fun channelFor(ctx: Context, mode: String): String {
         if (mode != TakeoverActivity.MODE_NAG && mode != TakeoverActivity.MODE_SWEEP) return CH_NAG
         // In a call: the silent channel, so nothing rings over the conversation.
