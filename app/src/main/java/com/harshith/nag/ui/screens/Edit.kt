@@ -80,6 +80,7 @@ import com.harshith.nag.data.TaskType
 import com.harshith.nag.data.occKey
 import com.harshith.nag.engine.Clock
 import com.harshith.nag.engine.Engine
+import com.harshith.nag.engine.QuietOutcome
 import com.harshith.nag.engine.Rules
 import com.harshith.nag.ui.Card
 import com.harshith.nag.ui.ChoiceChip
@@ -316,7 +317,7 @@ fun EditScreen(s: AppState, id: String?, nav: Nav, copyOf: String? = null) {
                     val qs = s.settings.quietStart
                     val qe = s.settings.quietEnd
                     // Quiet hours that wrap past midnight swallow the rest of the day: the nag can't start before it's missed.
-                    val lost = qs > qe && minute >= qs
+                    val lost = Clock.quietOutcome(minute, qs, qe) == QuietOutcome.LOST
                     Text(
                         if (lost) "Inside quiet hours that run past midnight. It won't nag and will count as missed. Pick another time or edit quiet hours."
                         else "Inside quiet hours (${Clock.time(qs)}–${Clock.time(qe)}). It waits until ${Clock.time(qe)} to nag.",
