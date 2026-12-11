@@ -3,11 +3,13 @@ package com.harshith.nag.data
 import android.content.Context
 import android.util.AtomicFile
 import com.harshith.nag.engine.Clock
+import com.harshith.nag.engine.Rules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 /**
  * Tiny JSON-file store. The whole app state is a few KB, so it is kept in memory,
@@ -19,6 +21,7 @@ object Store {
     private const val LAST_GOOD = "nag.lastgood.json"
     private const val CORRUPT_PREFIX = "nag.corrupt-"
     private const val KEEP_CORRUPT = 3
+    private const val INSTALL_ID = "install.id"
 
     private lateinit var main: AtomicFile
     private lateinit var lastGood: AtomicFile
@@ -32,6 +35,16 @@ object Store {
     /** closedThroughDay of the last-good snapshot on disk. */
     private var lastGoodDay: Long? = null
 
+    /**
+     * Random id of this install, kept in no-backup storage so it never travels with the data.
+     * Saved files carry it as "dev": a file whose "dev" differs came from somewhere else
+     * (auto-backup, device transfer, reinstall) and is settled once, see [settleRestored].
+     */
+    private var installId: String? = null
+
+    /** Whether [installId] was already on disk at this start (false on a fresh/reinstalled app). */
+    private var hadLocalId = false
+
     /** Set when the data file couldn't be read at start-up; shown once by the UI. */
     @Volatile
     var recoveryNote: String? = null
@@ -43,10 +56,38 @@ object Store {
         synchronized(lock) {
             if (::main.isInitialized) return
             val dir = context.filesDir
+            readInstallId(context)
             main = AtomicFile(File(dir, FILE))
             lastGood = AtomicFile(File(dir, LAST_GOOD))
             _state.value = load(dir)
         }
+    }
+
+    private fun readInstallId(context: Context) {
+        val f = File(context.noBackupFilesDir, INSTALL_ID)
+        val existing = runCatching { f.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        hadLocalId = existing != null
+        installId = existing ?: UUID.randomUUID().toString().also { id ->
+            // If this write fails the in-memory id still serves this run.
+            runCatching { f.writeText(id) }
+        }
+    }
+
+    /**
+     * Data written by another install (or before this install had an id) is settled once and
+     * saved straight away, so its "dev" becomes ours. Legacy files without "dev" are left alone.
+     */
+    private fun settleIfForeign(o: JSONObject, s: AppState): AppState {
+        val dev = o.optString("dev", "")
+        if (dev.isEmpty() || (dev == installId && hadLocalId)) return s
+        val settled = runCatching { settleRestored(s, System.currentTimeMillis()) }.getOrElse { return s }
+        dirty = try {
+            save(settled)
+            false
+        } catch (e: Exception) {
+            true
+        }
+        return settled
     }
 
     private fun load(dir: File): AppState {
@@ -56,19 +97,21 @@ object Store {
             return AppState()
         }
         return try {
-            decode(readJson(main)).also {
-                lastGoodDay = runCatching { readJson(lastGood).optLong("closed", Long.MIN_VALUE) }.getOrNull()
-            }
+            val o = readJson(main)
+            val s = decode(o)
+            lastGoodDay = runCatching { readJson(lastGood).optLong("closed", Long.MIN_VALUE) }.getOrNull()
+            settleIfForeign(o, s)
         } catch (e: Exception) {
             // Keep a copy of the unreadable file rather than silently losing it.
             runCatching { base.copyTo(File(dir, "$CORRUPT_PREFIX${System.currentTimeMillis()}.json"), overwrite = true) }
             runCatching { pruneCorrupt(dir) }
-            val restored = runCatching { decode(readJson(lastGood)) }.getOrNull()
-            if (restored != null) {
+            val restoredJson = runCatching { readJson(lastGood) }.getOrNull()
+            val restored = restoredJson?.let { o -> runCatching { decode(o) }.getOrNull() }
+            if (restoredJson != null && restored != null) {
                 lastGoodDay = restored.closedThroughDay
                 val day = Clock.shortDay(Clock.today(lastGood.baseFile.lastModified()))
                 recoveryNote = "Your data file was damaged. Pester restored the copy from $day."
-                restored
+                settleIfForeign(restoredJson, restored)
             } else {
                 recoveryNote = "Your data file couldn't be read. A copy was kept and Pester started fresh."
                 AppState()
@@ -131,28 +174,44 @@ object Store {
 
     /**
      * Restore a backup (Settings → Import). Throws if [text] isn't a Nag backup, leaving the
-     * current data untouched. Live nags are dropped, and days the backup never saw are not
-     * marked missed: the day close-out resumes from yesterday.
+     * current data untouched. The backup is settled like any restored data ([settleRestored]).
      */
     fun importJson(text: String, today: Long) {
         val o = JSONObject(text)
         require(o.has("tasks") && o.has("v")) { "Not a Pester backup" }
         val s = decode(o)
-        update {
-            s.copy(
-                nags = emptyMap(),
-                closedThroughDay = maxOf(s.closedThroughDay, today - 1),
-                // Today's past occurrences that the backup didn't answer must not all fire at once.
-                started = s.started + it.started,
-                sweepShownDay = it.sweepShownDay,
-            )
+        val now = System.currentTimeMillis()
+        // [today] is only a fallback for a clock that can't be read sensibly.
+        val settled = runCatching { settleRestored(s, now) }.getOrElse {
+            s.copy(nags = emptyMap(), closedThroughDay = maxOf(s.closedThroughDay, today))
         }
+        update { settled.copy(sweepShownDay = it.sweepShownDay) }
+    }
+
+    /**
+     * Makes restored data safe to resume: live nags are dropped, the days the data never saw
+     * (and today so far) stay neutral instead of being marked missed, and today's occurrences
+     * whose time already passed are marked started so they don't all fire at once. Later
+     * occurrences today still nag normally.
+     */
+    private fun settleRestored(s: AppState, now: Long): AppState {
+        val today = Clock.today(now)
+        val past = Rules.occurrences(s, today)
+            .filter { Clock.at(today, it.minuteOfDay) <= now && s.records[it.key] == null }
+            .map { it.key }
+        return s.copy(
+            nags = emptyMap(),
+            started = s.started + past,
+            // Engine.advance only closes days after this, so the gap days stay neutral.
+            closedThroughDay = maxOf(s.closedThroughDay, today),
+        )
     }
 
     // ---------------- encoding ----------------
 
     private fun encode(s: AppState): JSONObject = JSONObject().apply {
         put("v", 1)
+        installId?.let { put("dev", it) }
         put("tasks", JSONArray().apply { s.tasks.forEach { put(encTask(it)) } })
         put("extras", JSONArray().apply {
             s.extras.forEach { put(JSONObject().put("t", it.taskId).put("d", it.day).put("m", it.minuteOfDay)) }

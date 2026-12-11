@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -29,6 +30,33 @@ import com.harshith.nag.ui.theme.NagTheme
  */
 class TakeoverActivity : ComponentActivity() {
     private var mode by mutableStateOf(MODE_NAG)
+
+    /** A call starting while the takeover is up silences it at once (API 31+). */
+    private val modeListener: Any? = if (Build.VERSION.SDK_INT >= 31) {
+        AudioManager.OnModeChangedListener { m -> if (m in Alerts.CALL_MODES) Sounder.stop() }
+    } else null
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= 31) {
+            val l = modeListener as? AudioManager.OnModeChangedListener ?: return
+            runCatching { getSystemService(AudioManager::class.java)?.addOnModeChangedListener(mainExecutor, l) }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Build.VERSION.SDK_INT >= 31) {
+            val l = modeListener as? AudioManager.OnModeChangedListener ?: return
+            runCatching { getSystemService(AudioManager::class.java)?.removeOnModeChangedListener(l) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Below 31 there is no mode listener: catch a call on the way back in.
+        if (Build.VERSION.SDK_INT < 31 && Alerts.inCall(this)) Sounder.stop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,6 +149,14 @@ object Sounder {
         stop()
         playingLevel = lvl
         val app = ctx.applicationContext
+        // In a call: one short buzz, no sound, whatever the level. playingLevel stays set so a
+        // repeat play() at this level is deduped instead of buzzing again.
+        if (Alerts.inCall(app)) {
+            val v = app.getSystemService(Vibrator::class.java)
+            vibrator = v
+            runCatching { v?.vibrate(VibrationEffect.createOneShot(200, VibrationEffect.DEFAULT_AMPLITUDE)) }
+            return
+        }
         val early = lvl <= 2
         if (early && isSilenced(app)) return
         val vibrateOnly = early && isVibrateOnly(app)

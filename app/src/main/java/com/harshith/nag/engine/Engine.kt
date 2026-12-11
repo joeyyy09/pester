@@ -47,15 +47,19 @@ object Engine {
     fun tick(ctx: Context, now: Long = System.currentTimeMillis(), repost: Boolean = false) {
         val fx = Effects()
         var s = Store.get()
+        var advanced = false
         try {
             s = Store.update { advance(it, now, fx) }
+            advanced = true
             if (repost && s.nags.values.any { it.showing && !it.quiet && s.records[it.key] == null }) fx.showTakeover = true
         } catch (e: Exception) {
             // Keep the last good state; the alarm below makes sure we try again.
         }
         runCatching { Alerts.render(ctx, s, fx.showTakeover, fx.showSweep) }
         try {
-            schedule(ctx, s, now)
+            // advance() failed: the old state may still hold nags that are due, and arming
+            // "now + 1 s" for them would loop. Back off instead.
+            schedule(ctx, s, now, backoff = !advanced)
         } catch (e: Exception) {
             // Whatever went wrong, never end up with nothing armed: retry in 5 minutes.
             runCatching {
@@ -125,8 +129,17 @@ object Engine {
         var wentQuiet = false
         if (inQuiet) {
             val resume = quietEndAt(set, now)
+            val resumeDay = Clock.today(resume)
             for ((k, n) in nags.toMap()) {
-                if (!n.quiet) nags[k] = n.copy(showing = false, nextAt = maxOf(n.nextAt, resume))
+                if (n.quiet) continue
+                nags[k] = if (resumeDay > n.day && n.level > 0) {
+                    // Quiet hours run past midnight: it can't come back today, so it goes quiet
+                    // (the sweep / Today list still has it) instead of promising a time tomorrow.
+                    n.copy(quiet = true, showing = false)
+                } else {
+                    // Never shown yet (level 0) keeps the pause, so answering it still counts as on time.
+                    n.copy(showing = false, nextAt = maxOf(n.nextAt, resume))
+                }
             }
         } else {
             // 4. Escalate everything that is due.
@@ -173,7 +186,11 @@ object Engine {
 
     // ---------------- alarms ----------------
 
-    private fun schedule(ctx: Context, s: AppState, now: Long) {
+    /**
+     * [backoff]: the state couldn't be advanced, so anything "due" stays due. Retry in no less
+     * than 5 minutes, on a plain exact alarm (no status-bar alarm icon flapping).
+     */
+    private fun schedule(ctx: Context, s: AppState, now: Long, backoff: Boolean = false) {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val today = Clock.today(now)
 
@@ -189,14 +206,17 @@ object Engine {
         val sweepNext = if (s.sweepShownDay != today && sweepToday > now) sweepToday else Clock.at(today + 1, sweepMinute(s.settings))
         // Only real nags get the alarm-clock (status-bar icon); the sweep check is a plain exact alarm.
         val nagNext = next
-        next = maxOf(minOf(next, sweepNext), now + 1_000)
+        next = maxOf(minOf(next, sweepNext), now + if (backoff) 5 * MIN else 1_000)
 
         val op = pending(ctx, AlarmReceiver.ACTION_TICK, 1)
         val show = PendingIntent.getActivity(
             ctx, 2, Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        if (canExact(am) && nagNext <= next) {
+        if (backoff) {
+            if (canExact(am)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
+        } else if (canExact(am) && nagNext <= next) {
             am.setAlarmClock(AlarmManager.AlarmClockInfo(next, show), op)
         } else if (canExact(am)) {
             am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, op)
